@@ -11,10 +11,11 @@ from apps.api.errors import ApiError
 from apps.channels.models import ChannelConnection
 from apps.contacts import conditions
 from apps.flows import services
-from apps.flows.models import Flow, FlowStatus, Trigger, TriggerType
+from apps.flows.models import ExecutionStatus, Flow, FlowExecution, FlowStatus, StartedBy, Trigger, TriggerType
 from apps.flows.schema import empty_graph
 from apps.flows.triggers import services as triggers
 from django.db import transaction
+from django.db.models import Count, Q
 from django.http import Http404
 
 from gateway.models import ManagedAutomation
@@ -32,6 +33,18 @@ def get(workspace: Any, key: str) -> Flow:
 
 def adopt(flow: Flow, key: str) -> None:
     ManagedAutomation.objects.create(workspace=flow.workspace, key=key, flow=flow)
+
+
+def runs(workspace: Any) -> dict[Any, dict[str, int]]:
+    """How often each automation ran and how often it reached its end. Tests do not count."""
+    rows = (
+        FlowExecution.objects.for_workspace(workspace)
+        .exclude(started_by__startswith=StartedBy.PREVIEW)
+        .order_by()
+        .values("flow_id")
+        .annotate(runs=Count("pk"), completed=Count("pk", filter=Q(status=ExecutionStatus.COMPLETED)))
+    )
+    return {row["flow_id"]: {"runs": row["runs"], "completed": row["completed"]} for row in rows}
 
 
 def summary(key: str, flow: Flow) -> dict[str, Any]:

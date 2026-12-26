@@ -88,12 +88,15 @@ def project_picklists(request: Any, project: str) -> Any:
 
 @router.get("/projects/{project}/automations", url_name="automations", response=dict)
 def list_automations(request: Any, project: str) -> Any:
+    workspace = bind(request, project)
     rows = (
-        ManagedAutomation.objects.for_workspace(bind(request, project))
+        ManagedAutomation.objects.for_workspace(workspace)
         .select_related("flow__workspace")
         .order_by("flow__name", "pk")
     )
-    return {"data": [automations.summary(row.key, row.flow) for row in rows]}
+    counts = automations.runs(workspace)
+    none = {"runs": 0, "completed": 0}
+    return {"data": [{**automations.summary(row.key, row.flow), **counts.get(row.flow_id, none)} for row in rows]}
 
 
 @router.post("/projects/{project}/automations/import", url_name="automation_import", response={200: dict, 201: dict})
@@ -224,10 +227,11 @@ def stats(request: Any, project: str, key: str, days: int | None = None) -> Any:
 
 
 @router.post("/projects/{project}/automations/{key}/test-link", url_name="automation_test", response=dict)
-def test_link(request: Any, project: str, key: str) -> Any:
+def test_link(request: Any, project: str, key: str, platform: str = "") -> Any:
     """A link that runs the saved draft in a real chat with the person who opens it."""
     flow = automations.get(bind(request, project), key)
-    for platform in views_preview._testable(declared_platforms_for_flow(flow)):
+    wanted = (platform,) if platform else declared_platforms_for_flow(flow)
+    for platform in views_preview._testable(wanted):
         connection, handle, _ = views_preview._connection_for(request, platform)
         if connection is None:
             continue

@@ -8,14 +8,16 @@ import pytest
 from apps.channels.models import ChannelConnection
 from apps.channels.tests.test_plan_sites import _calls_guard, _constructs_connection
 from apps.common.platforms import Platform
+from apps.contacts.models import Contact
+from apps.flows.models import FlowExecution
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test import Client
 from tests.support import make_connection
 
 from gateway import connect
-from gateway.models import DeadChannel
-from gateway_tests.test_management_api import _enabled, call, project  # noqa: F401
+from gateway.models import DeadChannel, ManagedAutomation
+from gateway_tests.test_management_api import _enabled, automation, call, project  # noqa: F401
 
 pytestmark = pytest.mark.django_db
 
@@ -57,3 +59,32 @@ def test_connecting_an_account_checks_the_plan() -> None:
     tree = ast.parse(inspect.getsource(connect))
     assert _constructs_connection(tree)
     assert _calls_guard(tree)
+
+
+def test_the_list_counts_runs_without_the_tests(project: Any) -> None:  # noqa: F811
+    call("put", "/projects/p1/automations/a1", automation(activate=True))
+    call("put", "/projects/p1/automations/a2", {**automation(), "name": "Quiet"})
+    flow = ManagedAutomation.objects.for_workspace(project).get(key="a1").flow
+    for status, started_by in [("completed", "trigger:1"), ("failed", "api"), ("completed", "preview")]:
+        FlowExecution.objects.create(
+            flow=flow,
+            flow_version=flow.versions.first(),
+            contact=Contact.objects.create(workspace=project),
+            status=status,
+            started_by=started_by,
+        )
+    listed = {
+        row["key"]: (row["runs"], row["completed"]) for row in call("get", "/projects/p1/automations").json()["data"]
+    }
+    assert listed == {"a1": (2, 1), "a2": (0, 0)}
+
+
+def test_the_test_link_uses_the_chosen_channel(project: Any, monkeypatch: Any) -> None:  # noqa: F811
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "apps.channels.views_preview._connection_for",
+        lambda request, platform: (asked.append(platform), (None, "", ""))[1],
+    )
+    call("put", "/projects/p1/automations/a1", automation())
+    assert call("post", "/projects/p1/automations/a1/test-link?platform=messenger").status_code == 409
+    assert asked == ["messenger"]

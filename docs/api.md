@@ -59,6 +59,10 @@ nothing is.
 - A live automation saved with `activate: false` gets a draft graph. Its triggers
   stay as they are (`triggers_applied: false`), because a trigger has no draft.
 
+The list carries `runs` and `completed` of each automation, all time, tests excluded.
+`POST …/test-link?platform=telegram` picks the channel of the test; without it the
+first channel that can run one is taken.
+
 `GET /schema` describes graphs and triggers. `POST …/automations/import` without
 `mapping` returns the questions a file raises, and with it imports the file.
 
