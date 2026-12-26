@@ -1,5 +1,6 @@
 """Automations: save, switch on, test, import."""
 
+import re
 from typing import Any
 from uuid import UUID
 
@@ -52,6 +53,18 @@ def schema(request: Any) -> Any:
     return {"graph": json_schema(), "triggers": trigger_json_schema(), "limits": limits()}
 
 
+#: Not every channel gives a name, and "Hi , thanks" looks like a mistake.
+NAME_IN_TEXT = re.compile(r",?\s*\{\{\s*first_name\s*\}\}")
+
+
+def _without_name(value: Any) -> Any:
+    if isinstance(value, str):
+        return NAME_IN_TEXT.sub("", value)
+    if isinstance(value, dict):
+        return {key: _without_name(item) for key, item in value.items()}
+    return [_without_name(item) for item in value] if isinstance(value, list) else value
+
+
 @router.get("/templates", url_name="templates", response=dict)
 def templates(request: Any) -> Any:
     return {
@@ -78,7 +91,7 @@ def template(request: Any, slug: str) -> Any:
     document = library.read_template(path)[0] if path is not None else None
     if document is None:
         raise Http404("No such template.")
-    return document
+    return _without_name(document)
 
 
 @router.get("/projects/{project}/picklists", url_name="picklists", response=dict)

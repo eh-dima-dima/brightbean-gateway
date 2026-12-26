@@ -65,6 +65,7 @@ def meta(request: Any, project: Any, settings: Any, handed_on: Any) -> Any:  # n
     else:
         messenger.store_page_token(channel, support.PAGE_TOKEN)
     channel.save()
+    settings.ASK_META_FOR_NAMES = True
     settings.PLATFORM_CREDENTIALS_FROM_ENV = {
         platform: {"client_id": "1", "client_secret": support.APP_SECRET, "verify_token": "hub-token"}
     }
@@ -105,6 +106,14 @@ def test_the_first_answer_already_has_the_name(meta: Any, project: Any) -> None:
     assert contact.first_name == "Olena"
     assert _asked(fake, meta.person) == 1
     assert not Profile.objects.exists()
+
+
+def test_switched_off_nobody_is_asked_and_the_message_arrives(meta: Any, settings: Any) -> None:
+    settings.ASK_META_FOR_NAMES = False
+    with meta.support.fake_graph() as fake:
+        assert meta.deliver().status_code == 200
+        assert "Hi !" in json.dumps([str(c) for c in fake.calls])
+    assert _asked(fake, meta.person) == 0
 
 
 @pytest.mark.parametrize(("status", "hours"), [(400, 23), (503, 0)])
@@ -161,7 +170,9 @@ def test_another_version_of_brightbean_still_gets_its_messages(meta: Any, handed
     assert len(handed_on) == 1
 
 
-def test_brightbean_out_of_reach_is_an_error_for_meta_and_for_the_proxy(monkeypatch: Any) -> None:
+def test_brightbean_out_of_reach_is_an_error_for_meta_and_for_the_proxy(monkeypatch: Any, settings: Any) -> None:
+    settings.ASK_META_FOR_NAMES = True
+
     def down(*args: Any, **kwargs: Any) -> Any:
         raise httpx.ConnectError("down")
 

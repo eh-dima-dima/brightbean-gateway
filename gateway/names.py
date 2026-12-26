@@ -3,7 +3,8 @@
 Brightbean fills a message from the contact's card, and never writes the name of
 somebody who wrote in into that card. Telegram and WhatsApp send the name with
 the message: the database copies it (migration 0004). Meta sends none for
-Instagram and Messenger, so Meta's deliveries come through :func:`relay`. It asks
+Instagram and Messenger. With ``ASK_META_FOR_NAMES`` (off by default) Meta's
+deliveries come through :func:`relay`. It asks
 Meta for the name, keeps it in ``gateway_profile``, and hands the untouched
 delivery on to Brightbean. When Brightbean then stores the new contact, the
 database moves the name into the card, before any automation answers.
@@ -63,7 +64,7 @@ def _send(method: str, path: str, *, headers: dict[str, str], body: bytes = b"",
 def health(request: HttpRequest) -> JsonResponse:
     """Unhealthy when deliveries cannot be handed on: the proxy then sends them to Brightbean directly."""
     answer = healthz(request)
-    if answer.status_code == 200 and not _brightbean_answers():
+    if settings.ASK_META_FOR_NAMES and answer.status_code == 200 and not _brightbean_answers():
         return JsonResponse({"status": "error", "brightbean": "unreachable"}, status=503)
     return answer
 
@@ -80,7 +81,8 @@ def _brightbean_answers() -> bool:
 @csrf_exempt
 def relay(request: HttpRequest, platform: str) -> HttpResponse:
     body = request.body
-    if request.method == "POST" and len(body) <= MAX_READ_BYTES and getattr(request, "versions_match", False):
+    wanted = settings.ASK_META_FOR_NAMES and getattr(request, "versions_match", False)
+    if wanted and request.method == "POST" and len(body) <= MAX_READ_BYTES:
         try:
             _learn_names(request, platform, body)
         except Exception as exc:

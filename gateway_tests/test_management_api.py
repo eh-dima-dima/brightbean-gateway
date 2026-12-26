@@ -136,6 +136,13 @@ class TestImport:
             document = call("get", f"/templates/{card.slug}").json()
             answer = call("post", "/projects/p1/automations/import", {"key": "t", "document": document})
             assert answer.status_code == 200, (card.slug, answer.json())
+            texts = json.dumps(document)
+            assert "{{first_name}}" not in texts and " ," not in texts, card.slug
+
+    def test_a_template_greets_without_the_name(self, project: Any) -> None:
+        texts = [json.dumps(call("get", f"/templates/{s}").json()) for s in ("event-reminder", "messenger-welcome")]
+        assert "Tomorrow at 7pm. The link" in texts[0]
+        assert "Hi! Thanks for messaging." in texts[1]
 
     def test_an_import_becomes_an_automation_and_exports_again(self, project: Any) -> None:
         call("put", "/projects/p1/automations/a1", automation())

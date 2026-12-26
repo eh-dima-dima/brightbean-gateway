@@ -4,7 +4,7 @@ Meta knows one return address per platform, on Brightbean's domain. The proxy
 sends those two paths here. A sign-in of the panel is finished here; any other
 goes to Brightbean's own page function, which runs the same way in this process.
 
-Meta's deliveries for Instagram and Messenger pass through too, see :mod:`gateway.names`.
+Meta's deliveries for Instagram and Messenger can pass through too, see :mod:`gateway.names`.
 
 Brightbean's routes are included so that links can be built from them.
 :class:`gateway.compat.GatewayMiddleware` answers none of them.
