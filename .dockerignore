@@ -1,0 +1,6 @@
+*
+!gateway
+!manage.py
+!scripts
+!BRIGHTBEAN_VERSION
+**/__pycache__

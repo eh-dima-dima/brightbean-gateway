@@ -1,0 +1,52 @@
+# Runs beside Brightbean, on its network and its database.
+services:
+  gateway:
+    build: .
+    environment:
+      # The same values as Brightbean's own app. APP_URL stays Brightbean's address.
+      DATABASE_URL: ${DATABASE_URL:?the database of Brightbean}
+      SECRET_KEY: ${SECRET_KEY:?the same as in Brightbean}
+      ENCRYPTION_KEY_SALT: ${ENCRYPTION_KEY_SALT:?the same as in Brightbean}
+      ALLOWED_HOSTS: ${BRIGHTBEAN_DOMAIN:?e.g. chat.example.com}
+      APP_URL: https://${BRIGHTBEAN_DOMAIN}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.16.0.0/12}
+      MANAGEMENT_API_TOKEN: ${MANAGEMENT_API_TOKEN:?at least 32 random characters}
+      MANAGEMENT_API_RETURN_ORIGINS: ${MANAGEMENT_API_RETURN_ORIGINS:?e.g. https://panel.example.com}
+    # Everything else Brightbean has (PLATFORM_*, CACHE_URL, S3_*) goes into .env.
+    env_file:
+      - path: .env
+        required: false
+    networks: [brightbean]
+    labels:
+      # Coolify may escape the dollar signs here. Switch label escaping off for this
+      # resource, then look at the container's labels after the first start.
+      - traefik.enable=true
+      - traefik.docker.network=${BRIGHTBEAN_NETWORK:?the docker network of Brightbean}
+      - traefik.http.middlewares.bbgw-xfp.headers.customrequestheaders.X-Forwarded-Proto=https
+      - "traefik.http.routers.bbgw.rule=Host(`${BRIGHTBEAN_DOMAIN}`) && (PathPrefix(`/api/manage/v1/`) || Path(`/channels/instagram/callback/`) || Path(`/channels/messenger/callback/`))"
+      - traefik.http.routers.bbgw.entrypoints=http
+      # Above Brightbean's own router, which has 1000.
+      - traefik.http.routers.bbgw.priority=2000
+      - traefik.http.routers.bbgw.middlewares=bbgw-xfp
+      - traefik.http.routers.bbgw.service=bbgw
+      - traefik.http.services.bbgw.loadbalancer.server.port=8000
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request as r; r.urlopen(r.Request('http://127.0.0.1:8000/healthz', headers={'Host': os.environ['ALLOWED_HOSTS']}), timeout=8)"
+      interval: 15s
+      timeout: 12s
+      retries: 6
+      start_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+networks:
+  brightbean:
+    external: true
+    # Brightbean's own resource network, not the shared "coolify" one: there the name
+    # "postgres" belongs to another stack.
+    name: ${BRIGHTBEAN_NETWORK}
