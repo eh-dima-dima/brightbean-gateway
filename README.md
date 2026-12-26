@@ -55,6 +55,11 @@ templates are handed out without `{{first_name}}`: "Hi , thanks" looks like a mi
 To remove it: `python manage.py migrate gateway 0002`, before the gateway is deleted.
 The trigger lives in Brightbean's database.
 
+## Templates
+
+Brightbean's templates are handed out in German. The texts are in `gateway/templates_de.py`,
+by Brightbean's English text. After an update a test names the ones still missing.
+
 ## Development
 
     python scripts/get_brightbean.py "$(cat BRIGHTBEAN_VERSION)" .brightbean
