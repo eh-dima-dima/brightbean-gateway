@@ -10,6 +10,8 @@ services:
       ALLOWED_HOSTS: ${BRIGHTBEAN_DOMAIN:?e.g. chat.example.com}
       APP_URL: https://${BRIGHTBEAN_DOMAIN}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.16.0.0/12}
+      # Brightbean's app inside the network: service name and port.
+      BRIGHTBEAN_URL: ${BRIGHTBEAN_URL:-http://app:8000}
       MANAGEMENT_API_TOKEN: ${MANAGEMENT_API_TOKEN:?at least 32 random characters}
       MANAGEMENT_API_RETURN_ORIGINS: ${MANAGEMENT_API_RETURN_ORIGINS:?e.g. https://panel.example.com}
     # Everything else Brightbean has (PLATFORM_*, CACHE_URL, S3_*) goes into .env.
@@ -23,7 +25,7 @@ services:
       - traefik.enable=true
       - traefik.docker.network=${BRIGHTBEAN_NETWORK:?the docker network of Brightbean}
       - traefik.http.middlewares.bbgw-xfp.headers.customrequestheaders.X-Forwarded-Proto=https
-      - "traefik.http.routers.bbgw.rule=Host(`${BRIGHTBEAN_DOMAIN}`) && (PathPrefix(`/api/manage/v1/`) || Path(`/channels/instagram/callback/`) || Path(`/channels/messenger/callback/`))"
+      - "traefik.http.routers.bbgw.rule=Host(`${BRIGHTBEAN_DOMAIN}`) && (PathPrefix(`/api/manage/v1/`) || Path(`/channels/instagram/callback/`) || Path(`/channels/messenger/callback/`) || Path(`/webhooks/instagram/`) || Path(`/webhooks/messenger/`))"
       - traefik.http.routers.bbgw.entrypoints=http
       # Above Brightbean's own router, which has 1000.
       - traefik.http.routers.bbgw.priority=2000

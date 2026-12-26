@@ -13,6 +13,11 @@
     The caller's own key for a flow. It makes a save idempotent: a retry after a
     lost answer updates the same flow instead of making a second one.
 
+``Profile``
+    A name Meta gave for somebody whose first message is on its way to Brightbean.
+    The database moves it into the new contact's card and deletes the row. Without a
+    name the row says for a day that Meta has been asked.
+
 ``ConnectAttempt``
     One Meta sign-in started from the panel. It holds the user token between the
     callback and the choice of an account, encrypted and for minutes.
@@ -23,7 +28,7 @@ from apps.common.models import BaseModel
 from apps.common.scoping import WorkspaceScopedModel
 from django.db import models
 
-__all__ = ["ConnectAttempt", "DeadChannel", "ManagedAutomation", "ManagedWorkspace", "ServiceAccount"]
+__all__ = ["ConnectAttempt", "DeadChannel", "ManagedAutomation", "ManagedWorkspace", "Profile", "ServiceAccount"]
 
 
 class ServiceAccount(BaseModel):
@@ -71,6 +76,23 @@ class ManagedAutomation(WorkspaceScopedModel):
 
     def __str__(self) -> str:
         return self.key
+
+
+class Profile(BaseModel):
+    channel = models.ForeignKey("channels.ChannelConnection", on_delete=models.CASCADE, related_name="+")
+    platform_user_id = models.CharField(max_length=200)
+    first_name = models.CharField(max_length=150, blank=True, default="")
+    last_name = models.CharField(max_length=150, blank=True, default="")
+    asking = models.BooleanField(default=False)
+    #: Nobody asks Meta again before this. Afterwards the row is deleted.
+    retry_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "gateway_profile"
+        constraints = [models.UniqueConstraint(fields=["channel", "platform_user_id"], name="gateway_profile_unique")]
+
+    def __str__(self) -> str:
+        return str(self.pk)
 
 
 class ConnectAttempt(WorkspaceScopedModel):

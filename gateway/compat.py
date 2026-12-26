@@ -18,7 +18,11 @@ __all__ = ["GatewayMiddleware", "differences"]
 
 CHECK_SECONDS = 30
 HEALTH = "/healthz"
-SERVED = re.compile(r"^(/healthz|/api/manage/v1/.*|/channels/(instagram|messenger)/callback/)$")
+SERVED = re.compile(
+    r"^(/healthz|/api/manage/v1/.*|(/channels/(instagram|messenger)/callback|/webhooks/(instagram|messenger))/)$"
+)
+#: These go on to Brightbean whatever its version is. Only the lookup of names stops.
+PASSED_ON = re.compile(r"^/webhooks/")
 
 
 def differences() -> list[str]:
@@ -48,7 +52,10 @@ class GatewayMiddleware:
     def __call__(self, request: HttpRequest) -> Any:
         if not SERVED.match(request.path_info):
             return HttpResponseNotFound()
-        if request.path_info != HEALTH and not self._matches():
+        request.versions_match = request.path_info != HEALTH and self._matches()  # type: ignore[attr-defined]
+        if PASSED_ON.match(request.path_info):
+            return self.get_response(request)
+        if request.path_info != HEALTH and not request.versions_match:  # type: ignore[attr-defined]
             return error_response(
                 "brightbean_changed",
                 "Brightbean and this gateway are on different versions. Update the gateway.",

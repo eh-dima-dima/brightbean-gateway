@@ -18,6 +18,8 @@ def extend(settings: dict[str, Any]) -> None:
     settings["MANAGEMENT_API_TOKEN"] = env("MANAGEMENT_API_TOKEN", default="").strip()
     # Where a Meta sign-in may send the browser back.
     settings["MANAGEMENT_API_RETURN_ORIGINS"] = env.list("MANAGEMENT_API_RETURN_ORIGINS", default=[])
+    # Brightbean inside the docker network. Meta's deliveries are handed on to it.
+    settings["BRIGHTBEAN_URL"] = env("BRIGHTBEAN_URL", default="http://app:8000").rstrip("/")
     # Brightbean serves the static files. This process only names them, unhashed.
     settings["STORAGES"] = {
         **settings["STORAGES"],

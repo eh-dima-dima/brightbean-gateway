@@ -8,4 +8,4 @@
   done
   exec python manage.py prune_sign_ins --every 900
 ) &
-exec gunicorn gateway.wsgi:application --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 60
+exec gunicorn gateway.wsgi:application --bind 0.0.0.0:8000 --workers 1 --threads 16 --timeout 60

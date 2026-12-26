@@ -26,11 +26,31 @@ Red: the failing test names what to adapt.
 
 ## Deployment
 
-`docker-compose.yml` lists the settings. The proxy sends three paths of
-Brightbean's domain here: `/api/manage/v1/` and the two Meta return addresses.
+`docker-compose.yml` lists the settings. The proxy sends these paths of
+Brightbean's domain here: `/api/manage/v1/`, the two Meta return addresses, and Meta's
+deliveries `/webhooks/instagram/` and `/webhooks/messenger/`.
 The addresses registered at Meta stay the same. Running automations do not depend on
-the gateway. When it is stopped, Brightbean answers these paths itself: a 404 without
-the JSON error envelope means "gateway unavailable", never "no such project".
+the gateway: when it is stopped or unhealthy, Brightbean answers these paths itself. A 404
+without the JSON error envelope means "gateway unavailable", never "no such project".
+
+## The name of a person
+
+`{{first_name}}` comes from the contact card, and Brightbean leaves that field empty for
+somebody who writes in. The gateway fills it, for automations made in Brightbean too:
+
+- Telegram, WhatsApp: the name comes with the message. A trigger in the database copies it.
+- Instagram, Messenger: Meta sends no name. The gateway asks for it when a delivery
+  passes through, then hands the delivery on unchanged. `BRIGHTBEAN_URL` is Brightbean's app
+  inside the docker network. Meta has to allow it: *Business Asset User Profile Access*
+  for Messenger, the message permission for Instagram.
+
+`TRUSTED_PROXIES` of **Brightbean** must cover the gateway's docker network, because
+these deliveries now reach it from there. Otherwise it takes all of them for one sender,
+and a few forged ones lock out Meta for minutes. Check the subnet with `docker network inspect`.
+
+Only an empty name is filled. Without a name the message arrives all the same.
+To remove it: `python manage.py migrate gateway 0002`, before the gateway is deleted.
+The trigger lives in Brightbean's database.
 
 ## Development
 

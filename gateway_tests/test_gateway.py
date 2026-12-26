@@ -15,14 +15,15 @@ from django.db import connection
 from django.test import Client
 from tests.support import make_connection
 
-from gateway import connect
+from gateway import connect, names
 from gateway.models import DeadChannel, ManagedAutomation
 from gateway_tests.test_management_api import _enabled, automation, call, project  # noqa: F401
 
 pytestmark = pytest.mark.django_db
 
 
-def test_an_updated_brightbean_stops_everything_but_the_health_check() -> None:
+def test_an_updated_brightbean_stops_everything_but_the_health_check(monkeypatch: Any) -> None:
+    monkeypatch.setattr(names, "_brightbean_answers", lambda: True)
     assert call("get", "/schema").status_code == 200
     with connection.cursor() as cursor:
         cursor.execute("INSERT INTO django_migrations (app, name, applied) VALUES ('flows', '9999_new', now())")

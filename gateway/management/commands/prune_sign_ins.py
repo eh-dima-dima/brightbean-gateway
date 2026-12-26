@@ -3,8 +3,10 @@ from typing import Any
 
 from django.core.management.base import BaseCommand
 from django.db import DatabaseError, close_old_connections
+from django.utils import timezone
 
 from gateway.connect import prune_attempts
+from gateway.models import Profile
 
 
 class Command(BaseCommand):
@@ -17,6 +19,8 @@ class Command(BaseCommand):
         while True:
             try:
                 prune_attempts()
+                # A name whose message never made a contact.
+                Profile.objects.filter(retry_at__lt=timezone.now()).delete()
             except DatabaseError as exc:
                 if not options["every"]:
                     raise
