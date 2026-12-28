@@ -87,7 +87,11 @@ def list_conversations(
     page = page[: selectors.PAGE_SIZE]
     last = selectors.last_messages_by_conversation(workspace, page)
     totals = dict(
-        Conversation.objects.for_workspace(workspace).order_by().values_list("state").annotate(total=Count("pk"))
+        Conversation.objects.for_workspace(workspace)
+        .filter(contact__status=ContactStatus.ACTIVE)
+        .order_by()
+        .values_list("state")
+        .annotate(total=Count("pk"))
     )
     return {
         "data": [conversations.row(entry, last.get(entry.pk)) for entry in page],
