@@ -1,6 +1,7 @@
 """Contacts, their tags and fields, and saved segments."""
 
 import json
+import logging
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -10,6 +11,7 @@ from apps.api.schemas import ContactUpdate, StrictSchema
 from apps.common.shortcuts import get_scoped_object_or_404
 from apps.contacts import activity, erasure, filters, services
 from apps.contacts.builder import builder_config
+from apps.contacts.errors import ContactsError
 from apps.contacts.models import Contact, ContactStatus, CustomField, CustomFieldValue, ErasureSource, Segment, Tag
 from apps.flows.engine import FlowNotRunnableError, start_flow
 from apps.flows.models import StartedBy
@@ -25,6 +27,8 @@ from gateway import automations
 from gateway.conversations import clean, person, require_writable
 from gateway.models import Profile
 from gateway.workspaces import bind
+
+logger = logging.getLogger(__name__)
 
 router = Router(tags=["contacts"])
 
@@ -261,7 +265,15 @@ def erase(request: Any, project: str, contact: UUID) -> Any:
         .values_list("channel_connection_id", "platform_user_id")
     ):
         Profile.objects.filter(channel_id=channel, platform_user_id=address).delete()
-    record = erasure.begin(row, source=ErasureSource.API, requested_by=request.user)
+    try:
+        record = erasure.begin(row, source=ErasureSource.API, requested_by=request.user)
+    except ContactsError:
+        raise
+    except Exception:
+        # By now the person is hidden but still stored, and nobody could find them to
+        # try again. Brightbean's worker repeats it until it is done.
+        logger.exception("An erasure stopped halfway and goes to the worker.")
+        record = erasure.begin(row, source=ErasureSource.API, requested_by=request.user, force_queue=True)
     return Status(204, None) if record.status == "done" else Status(202, {"status": record.status})
 
 

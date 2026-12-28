@@ -107,9 +107,9 @@ answering is refused with 409.
 `GET`, `PATCH`, `DELETE …/contacts/{id}`; `POST …/tags` with `name`, `DELETE …/tags/{tag}`;
 `PUT …/fields/{field}` with `value`; `POST …/channels/{id}/opt-out`;
 `POST …/start` with `automation` and, from a conversation, `conversation`.
-`DELETE` erases the person and all messages for good. 202 means a long history is being
-erased in the background; the person is out of every list at once. Repeat the call after a
-failure.
+`DELETE` erases the person and all messages for good. 202 means it is being
+done in the background: a long history, or a first try that stopped halfway. Either way the
+person and their conversations are out of every list at once.
 
 `POST`, `PUT`, `DELETE …/segments` with `name` and `filter`.
 

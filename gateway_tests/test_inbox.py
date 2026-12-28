@@ -313,17 +313,21 @@ class TestContacts:
         assert not Contact.objects.for_workspace(project).exists()
         assert not Message.objects.for_workspace(project).exists()
 
-    def test_an_erasure_that_failed_can_be_repeated(self, project: Any, monkeypatch: Any) -> None:
+    def test_an_erasure_that_stopped_is_finished_by_the_worker(self, project: Any, monkeypatch: Any) -> None:
         from apps.contacts import erasure
+        from apps.contacts.models import ContactErasure
+        from apps.queueing.models import ScheduledAction
 
         row = write_in(project)
         path = f"/projects/p1/contacts/{row.contact_id}"
         with monkeypatch.context() as broken:
             broken.setattr(erasure, "run", lambda *args, **kwargs: 1 / 0)
-            assert call("delete", path).status_code == 500
+            assert call("delete", path).status_code == 202
         assert Message.objects.for_workspace(project).exists()
         assert call("get", at(row)).status_code == 404
         assert call("get", "/projects/p1/conversations").json()["open"] == 0
 
-        assert call("delete", path).status_code == 204
+        action = ScheduledAction.objects.for_workspace(project).get(type=erasure.ACTION_TYPE)
+        erasure.handle_contact_erasure(action.payload, action)
         assert not Message.objects.for_workspace(project).exists()
+        assert not ContactErasure.objects.for_workspace(project).filter(status="pending").exists()
