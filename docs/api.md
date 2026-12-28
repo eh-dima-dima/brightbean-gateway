@@ -66,6 +66,48 @@ first channel that can run one is taken.
 `GET /schema` describes graphs and triggers. `POST …/automations/import` without
 `mapping` returns the questions a file raises, and with it imports the file.
 
+## Conversations
+
+`GET /projects/{p}/conversations?state=open|done&channel=&q=&offset=` lists them, newest
+first, with `open`, `done` and `unread` counts. `q` searches the person, not the texts. The
+panel is one reader: `POST …/conversations/{id}/read` marks a conversation read for the
+whole project. Asking for a conversation does not.
+
+`GET …/conversations/{id}?limit=50` returns the newest messages, oldest first, and
+
+- `reply`: whether an answer would go out now, the reason as a code, and until when;
+- `accepts`, `max_text`: what this channel carries;
+- `paused`, `paused_until`, `running`: the state of the automation. `paused` without a time
+  means until a person switches it on again;
+- `scheduled`: answers that wait, and those that failed when they were due.
+
+A part of a message with `held: true` has no address. Its file is at
+`…/messages/{message}/media/{index}`.
+
+| Call | Effect |
+| --- | --- |
+| `POST …/messages` | `{"token", "text", "files": [{"kind", "url"}], "note"}`. An answer, or a note nobody outside sees. `token` is a UUID the panel makes per message; repeated, nothing is sent twice. |
+| `POST …/messages/{id}/retry` | `{"token"}`. Only a person's own failed answer. |
+| `POST …/scheduled`, `DELETE …/scheduled/{id}` | An answer for later: `send_at` with a time zone. |
+| `POST …/state` | `{"state": "open"` or `"done"}`. |
+| `POST …/automation` | `{"paused": true}` ends the running automation and keeps others off until `false`. |
+
+A refused answer is not an error: it is a message with `status: failed` and a code in
+`error`. Every answer also pauses automations for 30 minutes, which is Brightbean's rule.
+
+## Contacts
+
+`GET /projects/{p}/contacts?q=&channel=&tag=&subscription=&segment=&filter=&sort=&offset=`,
+50 at a time. `filter` is a condition document as in a condition step.
+`GET …/contact-options` has the tags, fields, segments and the words of a filter.
+
+`GET`, `PATCH`, `DELETE …/contacts/{id}`; `POST …/tags` with `name`, `DELETE …/tags/{tag}`;
+`PUT …/fields/{field}` with `value`; `POST …/channels/{id}/opt-out`;
+`POST …/start` with `automation` and, from a conversation, `conversation`.
+`DELETE` erases the person and all messages for good.
+
+`POST`, `PUT`, `DELETE …/segments` with `name` and `filter`.
+
 ## Errors
 
 The envelope of the public API: `{"error": {"code", "message", "detail"}}`.
