@@ -1,20 +1,22 @@
 """Conversations: read, answer, take over from the automation."""
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
 from apps.api.errors import ApiError
 from apps.api.schemas import StrictSchema
 from apps.common.shortcuts import get_scoped_object_or_404
+from apps.contacts.models import ContactStatus
 from apps.flows.engine import stop_automation
 from apps.inbox import selectors, services
 from apps.inbox import views as inbox_views
-from apps.inbox.models import ScheduledReply
+from apps.inbox.models import DeferredStatus, ScheduledReply
 from apps.messaging import services as messaging
 from apps.messaging.models import Conversation, ConversationState, Message, MessageDirection, MessageSource
 from apps.messaging.rendering import outbound_from_body
+from django.db import transaction
 from django.db.models import Count
 from django.http import Http404
 from django.utils import timezone
@@ -24,6 +26,8 @@ from gateway import conversations
 from gateway.workspaces import bind
 
 router = Router(tags=["inbox"])
+
+MAX_AHEAD = timedelta(days=365)
 
 
 class FileIn(StrictSchema):
@@ -59,7 +63,8 @@ class PauseIn(StrictSchema):
 
 
 def _conversation(request: Any, project: str, pk: UUID) -> Conversation:
-    return get_scoped_object_or_404(Conversation, bind(request, project), pk=pk)
+    # Without the status a person whose erasure still runs would stay readable.
+    return get_scoped_object_or_404(Conversation, bind(request, project), pk=pk, contact__status=ContactStatus.ACTIVE)
 
 
 @router.get("/projects/{project}/conversations", url_name="conversations", response=dict)
@@ -74,8 +79,9 @@ def list_conversations(
     """Newest first. ``unread`` is shared by the project: the panel is one reader."""
     workspace = bind(request, project)
     found = selectors.conversations_for(
-        workspace, viewer=request.user, state=state, connection_id=channel or "", search=q
+        workspace, viewer=request.user, state=state, connection_id=channel or "", search=conversations.clean(q)
     )
+    found = found.filter(contact__status=ContactStatus.ACTIVE)
     page = list(found[offset : offset + selectors.PAGE_SIZE + 1])
     more = len(page) > selectors.PAGE_SIZE
     page = page[: selectors.PAGE_SIZE]
@@ -147,6 +153,7 @@ def retry(request: Any, project: str, conversation: UUID, message: UUID, payload
         or original.source != MessageSource.AGENT
     ):
         raise ApiError("This message cannot be sent again.", code="not_retryable", status=409)
+    conversations.require_writable(row.channel_connection)
     again = messaging.send_as_agent(
         workspace=row.workspace,
         contact=row.contact,
@@ -190,7 +197,11 @@ def set_state(request: Any, project: str, conversation: UUID, payload: StateIn) 
     response=dict,
 )
 def pause(request: Any, project: str, conversation: UUID, payload: PauseIn) -> Any:
-    """``paused: true`` ends the running automation and keeps new ones off until ``paused: false``."""
+    """``paused: true`` ends the running automation and ignores messages of this conversation until ``paused: false``.
+
+    Brightbean asks about the pause only when a message comes in. A rule, a series or a
+    broadcast still reaches the person.
+    """
     row = _conversation(request, project, conversation)
     messaging.pause_automation(row, conversations.FOREVER if payload.paused else None)
     stopped = stop_automation(row.contact) if payload.paused else 0
@@ -209,13 +220,19 @@ def schedule(request: Any, project: str, conversation: UUID, payload: LaterIn) -
         raise ApiError("The time needs a time zone.", code="invalid_request", status=422)
     if payload.send_at <= timezone.now():
         raise ApiError("Pick a time in the future.", code="in_the_past", status=422)
-    reply = services.schedule_reply(
-        row,
-        body=conversations.compose(row, payload.text, payload.files).to_body(),
-        send_at=payload.send_at,
-        created_by=request.user,
-        compose_token=payload.token.hex,
-    )
+    if payload.send_at > timezone.now() + MAX_AHEAD:
+        raise ApiError("Pick a time within a year.", code="too_far", status=422)
+    # Together: a reply stored without its place in the queue would never go out.
+    with transaction.atomic():
+        reply = services.schedule_reply(
+            row,
+            body=conversations.compose(row, payload.text, payload.files).to_body(),
+            send_at=payload.send_at,
+            created_by=request.user,
+            compose_token=payload.token.hex,
+        )
+    if reply.status not in {DeferredStatus.PENDING, DeferredStatus.SENT}:
+        raise ApiError("This answer was already cancelled.", code="cancelled", status=409)
     return Status(201, {"id": str(reply.pk), "send_at": reply.send_at.isoformat()})
 
 

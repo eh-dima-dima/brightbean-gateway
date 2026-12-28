@@ -11,6 +11,7 @@ from typing import Any
 from apps.api.errors import ApiError
 from apps.channels.capabilities import capabilities_for
 from apps.channels.events import MediaBlock, OutboundMessage, TextBlock
+from apps.channels.models import ConnectionStatus
 from apps.common.validators import is_renderable_url
 from apps.inbox import rendering, selectors
 from apps.messaging.codes import Denial
@@ -18,12 +19,13 @@ from apps.messaging.compliance import Allowed, can_send
 from apps.messaging.models import ContactChannelIdentity, Conversation, Message, MessageSource, MessageStatus
 from django.utils import timezone
 
-__all__ = ["FOREVER", "MAX_TEXT", "compose", "message", "person", "row", "thread"]
+__all__ = ["FOREVER", "MAX_TEXT", "clean", "compose", "message", "person", "require_writable", "row", "thread"]
 
 #: Brightbean's own limit of its reply box.
 MAX_TEXT = 8000
 #: "Until a person switches it on again". Brightbean only knows pauses with an end.
 FOREVER = datetime(9000, 1, 1, tzinfo=UTC)
+CHANNEL_OFF = "channel_off"
 
 
 def person(contact: Any) -> dict[str, Any]:
@@ -104,6 +106,23 @@ def message(entry: Message, automation: str = "") -> dict[str, Any]:
     }
 
 
+def writable(channel: Any) -> bool:
+    """Brightbean itself would still send on a channel the panel switched off."""
+    return channel.status == ConnectionStatus.ACTIVE
+
+
+def require_writable(channel: Any) -> None:
+    if not writable(channel):
+        raise ApiError("This channel is switched off or needs a new sign-in.", code=CHANNEL_OFF, status=409)
+
+
+def clean(text: str) -> str:
+    """The database takes no NUL character, and would say so with a 500."""
+    if "\x00" in text:
+        raise ApiError("The text contains a character that cannot be stored.", code="invalid_request", status=422)
+    return text.strip()
+
+
 def _reply(conversation: Conversation) -> dict[str, Any]:
     """Whether an answer would go out now. Brightbean decides again while sending."""
     identity = (
@@ -111,6 +130,8 @@ def _reply(conversation: Conversation) -> dict[str, Any]:
         .filter(contact_id=conversation.contact_id, channel_connection_id=conversation.channel_connection_id)
         .first()
     )
+    if not writable(conversation.channel_connection):
+        return {"allowed": False, "code": CHANNEL_OFF, "until": None}
     if identity is None:
         return {"allowed": False, "code": Denial.NO_IDENTITY.value, "until": None}
     decision = can_send(identity, MessageSource.AGENT.value, OutboundMessage())
@@ -155,7 +176,9 @@ def thread(conversation: Conversation, *, limit: int) -> dict[str, Any]:
 
 def compose(conversation: Conversation, text: str, files: list[Any], *, note: bool = False) -> OutboundMessage:
     """The message as Brightbean stores it. Refused whole, never sent without a part of it."""
-    text = text.strip()
+    text = clean(text)
+    if not note:
+        require_writable(conversation.channel_connection)
     if note and files:
         raise ApiError("A note carries no files.", code="invalid_request", status=422)
     if not text and not files:

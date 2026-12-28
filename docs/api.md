@@ -69,7 +69,7 @@ first channel that can run one is taken.
 ## Conversations
 
 `GET /projects/{p}/conversations?state=open|done&channel=&q=&offset=` lists them, newest
-first, with `open`, `done` and `unread` counts. `q` searches the person, not the texts. The
+first, with `open`, `done` and `unread` counts. `unread` stops at 99. `q` searches the person, not the texts. The
 panel is one reader: `POST …/conversations/{id}/read` marks a conversation read for the
 whole project. Asking for a conversation does not.
 
@@ -88,12 +88,15 @@ A part of a message with `held: true` has no address. Its file is at
 | --- | --- |
 | `POST …/messages` | `{"token", "text", "files": [{"kind", "url"}], "note"}`. An answer, or a note nobody outside sees. `token` is a UUID the panel makes per message; repeated, nothing is sent twice. |
 | `POST …/messages/{id}/retry` | `{"token"}`. Only a person's own failed answer. |
-| `POST …/scheduled`, `DELETE …/scheduled/{id}` | An answer for later: `send_at` with a time zone. |
+| `POST …/scheduled`, `DELETE …/scheduled/{id}` | An answer for later: `send_at` with a time zone, within a year. |
 | `POST …/state` | `{"state": "open"` or `"done"}`. |
-| `POST …/automation` | `{"paused": true}` ends the running automation and keeps others off until `false`. |
+| `POST …/automation` | `{"paused": true}` ends the running automation and leaves messages of this conversation to people until `false`. Rules, series and broadcasts still reach the person. |
 
 A refused answer is not an error: it is a message with `status: failed` and a code in
-`error`. Every answer also pauses automations for 30 minutes, which is Brightbean's rule.
+`error`. Every answer and note
+also pauses automations for 30 minutes and opens a closed conversation, which is Brightbean's
+rule. On a channel that is off or needs a new sign-in, `reply.code` is `channel_off` and
+answering is refused with 409.
 
 ## Contacts
 
@@ -104,7 +107,9 @@ A refused answer is not an error: it is a message with `status: failed` and a co
 `GET`, `PATCH`, `DELETE …/contacts/{id}`; `POST …/tags` with `name`, `DELETE …/tags/{tag}`;
 `PUT …/fields/{field}` with `value`; `POST …/channels/{id}/opt-out`;
 `POST …/start` with `automation` and, from a conversation, `conversation`.
-`DELETE` erases the person and all messages for good.
+`DELETE` erases the person and all messages for good. 202 means a long history is being
+erased in the background; the person is out of every list at once. Repeat the call after a
+failure.
 
 `POST`, `PUT`, `DELETE …/segments` with `name` and `filter`.
 

@@ -172,6 +172,7 @@ class TestAnswering:
         [
             (answer("  "), "empty"),
             (answer("x" * 1001), "too_long"),
+            (answer("a\x00b"), "invalid_request"),
             (answer("", files=[{"kind": "image", "url": "http://example.com/a.jpg"}]), "invalid_request"),
             (answer("x", note=True, files=[{"kind": "image", "url": "https://example.com/a.jpg"}]), "invalid_request"),
         ],
@@ -181,14 +182,27 @@ class TestAnswering:
         assert (refused.status_code, refused.json()["error"]["code"]) == (422, code)
         assert sent == []
 
+    def test_a_channel_that_is_off_sends_nothing(self, project: Any, sent: list[Any]) -> None:
+        row = write_in(project)
+        channel = f"/projects/p1/channels/{row.channel_connection_id}"
+        assert call("patch", channel, {"enabled": False}).status_code == 200
+        assert call("get", at(row)).json()["reply"] == {"allowed": False, "code": "channel_off", "until": None}
+        assert call("post", at(row, "/messages"), answer()).json()["error"]["code"] == "channel_off"
+        assert call("post", at(row, "/messages"), answer(note=True)).status_code == 201
+        assert sent == []
+
     def test_later_waits_and_can_be_cancelled(self, project: Any) -> None:
         row = write_in(project)
         soon = (timezone.now() + dt.timedelta(hours=2)).isoformat()
-        made = call("post", at(row, "/scheduled"), answer("later", send_at=soon))
+        body = answer("later", send_at=soon)
+        made = call("post", at(row, "/scheduled"), body)
         assert made.status_code == 201
         assert [item["text"] for item in call("get", at(row)).json()["scheduled"]] == ["later"]
         assert call("delete", at(row, f"/scheduled/{made.json()['id']}")).status_code == 204
         assert call("get", at(row)).json()["scheduled"] == []
+        assert call("post", at(row, "/scheduled"), body).json()["error"]["code"] == "cancelled"
+        far = answer("x", send_at="9999-12-31T23:59:59-05:00")
+        assert call("post", at(row, "/scheduled"), far).json()["error"]["code"] == "too_far"
         past = (timezone.now() - dt.timedelta(minutes=1)).isoformat()
         assert call("post", at(row, "/scheduled"), answer("x", send_at=past)).json()["error"]["code"] == "in_the_past"
         assert ScheduledReply.objects.for_workspace(project).count() == 1
@@ -297,4 +311,19 @@ class TestContacts:
         row = write_in(project)
         assert call("delete", f"/projects/p1/contacts/{row.contact_id}").status_code == 204
         assert not Contact.objects.for_workspace(project).exists()
+        assert not Message.objects.for_workspace(project).exists()
+
+    def test_an_erasure_that_failed_can_be_repeated(self, project: Any, monkeypatch: Any) -> None:
+        from apps.contacts import erasure
+
+        row = write_in(project)
+        path = f"/projects/p1/contacts/{row.contact_id}"
+        with monkeypatch.context() as broken:
+            broken.setattr(erasure, "run", lambda *args, **kwargs: 1 / 0)
+            assert call("delete", path).status_code == 500
+        assert Message.objects.for_workspace(project).exists()
+        assert call("get", at(row)).status_code == 404
+        assert call("get", "/projects/p1/conversations").json()["open"] == 0
+
+        assert call("delete", path).status_code == 204
         assert not Message.objects.for_workspace(project).exists()

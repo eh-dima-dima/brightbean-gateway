@@ -15,13 +15,15 @@ from apps.flows.engine import FlowNotRunnableError, start_flow
 from apps.flows.models import StartedBy
 from apps.flows.triggers.entrypoints import connection_for_contact
 from apps.messaging import services as messaging
-from apps.messaging.models import Conversation
+from apps.messaging.models import ContactChannelIdentity, Conversation
+from apps.queueing.locks import contact_lock
 from django.db import transaction
 from django.http import Http404
 from ninja import Field, Query, Router, Status
 
 from gateway import automations
-from gateway.conversations import person
+from gateway.conversations import clean, person, require_writable
+from gateway.models import Profile
 from gateway.workspaces import bind
 
 router = Router(tags=["contacts"])
@@ -123,6 +125,7 @@ def list_contacts(
 ) -> Any:
     """``filter`` is a condition document of ``GET /schema``. With ``segment`` it is not read."""
     workspace = bind(request, project)
+    clean(q)
     # Brightbean reads exactly these names off the address, so list and segments always agree.
     rows, error = filters.contacts_for(workspace, filters.resolve_query(request, workspace))
     if error:
@@ -218,8 +221,10 @@ def start(request: Any, project: str, contact: UUID, payload: StartIn) -> Any:
         connection = connection_for_contact(row)
     if connection is None:
         raise ApiError("There is no channel to write to this person.", code="no_channel", status=409)
+    require_writable(connection)
     try:
-        with transaction.atomic():
+        # The person first, then the conversation: the order the worker locks them in.
+        with transaction.atomic(), contact_lock(row):
             for thread in threads.filter(channel_connection=connection, automation_paused_until__isnull=False):
                 messaging.pause_automation(thread, None)
             start_flow(row, flow, started_by=StartedBy.stamp(StartedBy.MANUAL, request.user.pk), connection=connection)
@@ -245,8 +250,17 @@ def opt_out(request: Any, project: str, contact: UUID, identity: UUID) -> Any:
 
 @router.delete("/projects/{project}/contacts/{uuid:contact}", url_name="contact_erase", response={204: None, 202: dict})
 def erase(request: Any, project: str, contact: UUID) -> Any:
-    """Erases the person with every message. It cannot be undone. 202: a long history, done in the background."""
-    row = _contact(request, project, contact)
+    """Erases the person with every message. It cannot be undone. 202: a long history, done in the background.
+
+    Also for somebody already marked as deleted: that is how a stopped erasure is finished.
+    """
+    row = get_scoped_object_or_404(Contact, bind(request, project), pk=contact)
+    for channel, address in (
+        ContactChannelIdentity.objects.for_workspace(row.workspace)
+        .filter(contact=row, channel_connection__isnull=False)
+        .values_list("channel_connection_id", "platform_user_id")
+    ):
+        Profile.objects.filter(channel_id=channel, platform_user_id=address).delete()
     record = erasure.begin(row, source=ErasureSource.API, requested_by=request.user)
     return Status(204, None) if record.status == "done" else Status(202, {"status": record.status})
 
