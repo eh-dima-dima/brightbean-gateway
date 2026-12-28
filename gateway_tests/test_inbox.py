@@ -87,6 +87,20 @@ class TestReading:
         assert [row["unread"] for row in found["data"]] == [False, True]
         assert [row["id"] for row in call("get", "/projects/p1/conversations?q=mark").json()["data"]] == [str(old.pk)]
 
+    def test_a_long_history_opens_step_by_step(self, project: Any) -> None:
+        row = write_in(project, "0")
+        for number in range(1, 120):
+            Message.objects.create(
+                conversation=row,
+                direction=MessageDirection.IN,
+                status=MessageStatus.DELIVERED,
+                body={"blocks": [{"type": "text", "text": str(number)}]},
+            )
+        for limit, first, more in ((50, "70", True), (100, "20", True), (150, "0", False)):
+            shown = call("get", at(row, f"?limit={limit}")).json()
+            assert (shown["messages"][0]["parts"][0]["text"], shown["has_more"]) == (first, more)
+            assert shown["messages"][-1]["parts"][0]["text"] == "119"
+
     def test_an_unsafe_address_from_a_stranger_never_leaves(self, project: Any) -> None:
         row = write_in(project)
         Message.objects.create(
