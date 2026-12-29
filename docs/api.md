@@ -141,7 +141,7 @@ twice. Everybody is counted again at this moment. A refusal is a 409:
 | `cancelled` | Duplicate it. |
 
 Others: `not_draft`, `not_running` (cancel), `still_running` (delete) are 409. `invalid_message`,
-`too_long`, `file_not_supported`, `missing_variables`, `invalid_tag`, `in_the_past`, `too_far` are 422.
+`too_long` (`detail.max` is the limit), `file_not_supported`, `missing_variables`, `invalid_tag`, `in_the_past`, `too_far` are 422.
 
 `message` is `{"blocks", "buttons", "quick_replies"}` of a `send_message` step in `GET /schema`.
 Files are `https://` addresses. `template` is `{"id", "variables": {"body.1": "{{first_name}}"}}`

@@ -84,7 +84,7 @@ def check_platform(config: dict[str, Any], platform: str) -> None:
         if block["type"] != "text" and not caps.supports_block(block["type"]):
             raise ApiError("This channel cannot carry this file.", code="file_not_supported", status=422)
         if caps.max_text_len and len(block.get("text", "")) > caps.max_text_len:
-            raise ApiError("The text is too long for this channel.", code="too_long", status=422)
+            raise ApiError("The text is too long for this channel.", code="too_long", status=422, max=caps.max_text_len)
 
 
 def warnings_of(config: dict[str, Any], platform: str = "") -> list[Any]:

@@ -493,3 +493,7 @@ def test_a_due_broadcast_is_on_its_way_and_a_taken_name_has_a_code(project: Any,
     assert code(call("post", f"{P}/sequences", {"name": "one"})) == (409, "name_taken")
     assert code(call("patch", f"{P}/sequences/{second}", {"name": "One"})) == (409, "name_taken")
     assert call("patch", f"{P}/sequences/{first}", {"name": "ONE"}).json()["name"] == "ONE"
+
+
+def test_the_hours_of_a_project_are_those_of_berlin(project: Any) -> None:
+    assert ManagedWorkspace.objects.get(key="p1").workspace.effective_timezone == "Europe/Berlin"

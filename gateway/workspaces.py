@@ -25,6 +25,8 @@ from gateway.models import DeadChannel, ManagedWorkspace, ServiceAccount
 __all__ = ["archive_workspace", "bind", "disable_channel", "ensure_workspace", "lock_workspace", "service_user"]
 
 ORGANIZATION_NAME = "Panel"
+#: Hours of a delay or a series are read in this zone unless a project names its own.
+TIME_ZONE = "Europe/Berlin"
 #: Serialises project writes, so two first calls cannot make two of anything.
 _LOCK_ID = 0x6D67_6D74
 
@@ -46,7 +48,7 @@ def _organization(user: User) -> Organization:
     membership = OrgMembership.objects.filter(user=user, org_role=OrgRole.OWNER).select_related("organization").first()
     if membership is not None:
         return membership.organization
-    organization = Organization.objects.create(name=ORGANIZATION_NAME)
+    organization = Organization.objects.create(name=ORGANIZATION_NAME, default_timezone=TIME_ZONE)
     OrgMembership.objects.create(user=user, organization=organization, org_role=OrgRole.OWNER)
     return organization
 
