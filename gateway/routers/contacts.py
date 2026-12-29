@@ -8,11 +8,20 @@ from uuid import UUID
 
 from apps.api.errors import ApiError
 from apps.api.schemas import ContactUpdate, StrictSchema
+from apps.campaigns.models import Sequence, SequenceStatus
 from apps.common.shortcuts import get_scoped_object_or_404
-from apps.contacts import activity, erasure, filters, services
+from apps.contacts import activity, erasure, export, filters, services
 from apps.contacts.builder import builder_config
 from apps.contacts.errors import ContactsError
-from apps.contacts.models import Contact, ContactStatus, CustomField, CustomFieldValue, ErasureSource, Segment, Tag
+from apps.contacts.models import (
+    Contact,
+    ContactStatus,
+    CustomField,
+    CustomFieldValue,
+    ErasureSource,
+    Segment,
+    Tag,
+)
 from apps.flows.engine import FlowNotRunnableError, start_flow
 from apps.flows.models import StartedBy
 from apps.flows.triggers.entrypoints import connection_for_contact
@@ -20,10 +29,11 @@ from apps.messaging import services as messaging
 from apps.messaging.models import ContactChannelIdentity, Conversation
 from apps.queueing.locks import contact_lock
 from django.db import transaction
-from django.http import Http404
+from django.db.models import Count, Q
+from django.http import Http404, StreamingHttpResponse
 from ninja import Field, Query, Router, Status
 
-from gateway import automations
+from gateway import automations, people_import, sequences
 from gateway.conversations import clean, person, require_writable
 from gateway.models import Profile
 from gateway.workspaces import bind
@@ -149,9 +159,13 @@ def options(request: Any, project: str) -> Any:
     """Tags, fields, segments and the words a filter may use."""
     workspace = bind(request, project)
     config = builder_config(workspace)
+    active = Count("contact_tags", filter=Q(contact_tags__contact__status=ContactStatus.ACTIVE))
+    people = dict(Tag.objects.for_workspace(workspace).order_by().annotate(total=active).values_list("pk", "total"))
     documents = dict(Segment.objects.for_workspace(workspace).values_list("pk", "filter_json"))
     return {
-        "tags": [{"id": row["value"], "name": row["label"]} for row in config["tags"]],
+        "tags": [
+            {"id": row["value"], "name": row["label"], "people": people[UUID(row["value"])]} for row in config["tags"]
+        ],
         "fields": [{"id": row["value"], "name": row["label"], "type": row["type"]} for row in config["fields"]],
         "segments": [
             {"id": row["value"], "name": row["label"], "filter": documents[UUID(row["value"])]}
@@ -258,7 +272,12 @@ def erase(request: Any, project: str, contact: UUID) -> Any:
 
     Also for somebody already marked as deleted: that is how a stopped erasure is finished.
     """
-    row = get_scoped_object_or_404(Contact, bind(request, project), pk=contact)
+    record = _erase(request, get_scoped_object_or_404(Contact, bind(request, project), pk=contact))
+    return Status(204, None) if record.status == "done" else Status(202, {"status": record.status})
+
+
+def _erase(request: Any, row: Contact, *, later: bool = False) -> Any:
+    """``later``: hidden at once, erased by Brightbean's worker."""
     for channel, address in (
         ContactChannelIdentity.objects.for_workspace(row.workspace)
         .filter(contact=row, channel_connection__isnull=False)
@@ -266,15 +285,14 @@ def erase(request: Any, project: str, contact: UUID) -> Any:
     ):
         Profile.objects.filter(channel_id=channel, platform_user_id=address).delete()
     try:
-        record = erasure.begin(row, source=ErasureSource.API, requested_by=request.user)
+        return erasure.begin(row, source=ErasureSource.API, requested_by=request.user, force_queue=later)
     except ContactsError:
         raise
     except Exception:
         # By now the person is hidden but still stored, and nobody could find them to
         # try again. Brightbean's worker repeats it until it is done.
         logger.exception("An erasure stopped halfway and goes to the worker.")
-        record = erasure.begin(row, source=ErasureSource.API, requested_by=request.user, force_queue=True)
-    return Status(204, None) if record.status == "done" else Status(202, {"status": record.status})
+        return erasure.begin(row, source=ErasureSource.API, requested_by=request.user, force_queue=True)
 
 
 def _segment(row: Segment) -> dict[str, Any]:
@@ -297,3 +315,150 @@ def update_segment(request: Any, project: str, segment: UUID, payload: SegmentIn
 def delete_segment(request: Any, project: str, segment: UUID) -> Any:
     get_scoped_object_or_404(Segment, bind(request, project), pk=segment).delete()
     return Status(204, None)
+
+
+# ----- many people at once -----
+
+
+class BulkIn(StrictSchema):
+    contacts: list[UUID] = Field(min_length=1, max_length=200)
+    action: Literal["add_tag", "remove_tag", "subscribe_series", "erase"]
+    tag: str = Field("", max_length=100)
+    series: UUID | None = None
+
+
+class ImportIn(StrictSchema):
+    rows: list[list[str]] = Field(max_length=200)
+    #: Number of the column to what it holds: ``{"0": "email", "1": "field:<id>"}``.
+    columns: dict[str, str]
+    existing: Literal["update", "skip"] = "update"
+    write: bool = False
+
+
+class FieldIn(StrictSchema):
+    name: str = Field(min_length=1, max_length=100)
+    type: Literal["text", "number", "boolean", "date", "datetime"]
+
+
+@router.post("/projects/{project}/contacts/bulk", url_name="contacts_bulk", response=dict)
+def bulk(request: Any, project: str, payload: BulkIn) -> Any:
+    """Each person on their own: what is refused for one does not stop the others."""
+    workspace = bind(request, project)
+    wanted = list(dict.fromkeys(payload.contacts))
+    found = {
+        row.pk: row
+        for row in Contact.objects.for_workspace(workspace)
+        .filter(pk__in=wanted, status=ContactStatus.ACTIVE)
+        .select_related("workspace")
+    }
+    act = _bulk_action(request, workspace, payload)
+    changed, failed = 0, [str(pk) for pk in wanted if pk not in found]
+    for row in found.values():
+        try:
+            changed += bool(act(row))
+        except (ApiError, ContactsError):
+            failed.append(str(row.pk))
+    return {"changed": changed, "unchanged": len(wanted) - changed - len(failed), "failed": failed}
+
+
+def _bulk_action(request: Any, workspace: Any, payload: BulkIn) -> Any:
+    if payload.action == "erase":
+        return lambda row: _erase(request, row, later=True)
+    if payload.action == "subscribe_series":
+        if payload.series is None:
+            raise ApiError("Which series?", code="invalid_request", status=422)
+        series = get_scoped_object_or_404(Sequence, workspace, pk=payload.series)
+        if series.status != SequenceStatus.ACTIVE:
+            raise ApiError("Switch the series on first.", code="not_active", status=409)
+        return lambda row: sequences.add_person(workspace, series.pk, row, None)[1]
+    name = clean(payload.tag)
+    if not name:
+        raise ApiError("Which tag?", code="invalid_request", status=422)
+    if payload.action == "add_tag":
+        tag, _ = services.get_or_create_tag(workspace, name)
+        return lambda row: services.add_tag(row, tag)
+    old = Tag.objects.for_workspace(workspace).filter(name__iexact=" ".join(name.split())).first()
+    return lambda row: old is not None and services.remove_tag(row, old)
+
+
+@router.post("/projects/{project}/contacts/import", url_name="contacts_import", response=dict)
+def import_contacts(request: Any, project: str, payload: ImportIn) -> Any:
+    """One part of a file. ``write: false`` stores nothing and says what would happen."""
+    return people_import.take_in(
+        bind(request, project),
+        payload.rows,
+        payload.columns,
+        update=payload.existing == "update",
+        write=payload.write,
+    )
+
+
+@router.get("/projects/{project}/contacts/export", url_name="contacts_export")
+def export_contacts(request: Any, project: str) -> Any:
+    """The filters of the list. Excel needs the mark in front to read the letters."""
+    workspace = bind(request, project)
+    clean(request.GET.get("q", ""))
+    rows, error = filters.contacts_for(workspace, filters.resolve_query(request, workspace))
+    if error:
+        raise ApiError(error, code="invalid_filter", status=422)
+
+    def lines() -> Any:
+        yield "\ufeff"
+        yield from export.stream_contacts(workspace, rows)
+
+    return StreamingHttpResponse(
+        lines(),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{export.export_filename(workspace)}"'},
+    )
+
+
+# ----- tags and fields themselves -----
+
+
+class RenameIn(StrictSchema):
+    name: str = Field(min_length=1, max_length=100)
+
+
+def _free(model: Any, workspace: Any, name: str, *, but: Any = None) -> str:
+    name = " ".join(clean(name).split())
+    if not name:
+        raise ApiError("A name is needed.", code="invalid_request", status=422)
+    if model.objects.for_workspace(workspace).filter(name__iexact=name).exclude(pk=but).exists():
+        raise ApiError("This name is taken.", code="name_taken", status=409)
+    return name
+
+
+def _field(row: CustomField) -> dict[str, str]:
+    return {"id": str(row.pk), "name": row.name, "type": row.type}
+
+
+@router.post("/projects/{project}/fields", url_name="field_create", response={201: dict})
+def create_field(request: Any, project: str, payload: FieldIn) -> Any:
+    workspace = bind(request, project)
+    name = _free(CustomField, workspace, payload.name)
+    return Status(201, _field(services.create_custom_field(workspace, name=name, field_type=payload.type)))
+
+
+@router.patch("/projects/{project}/fields/{uuid:field}", url_name="field_update", response=dict)
+def rename_field(request: Any, project: str, field: UUID, payload: RenameIn) -> Any:
+    row = get_scoped_object_or_404(CustomField, bind(request, project), pk=field)
+    return _field(services.rename_custom_field(row, _free(CustomField, row.workspace, payload.name, but=row.pk)))
+
+
+@router.delete("/projects/{project}/fields/{uuid:field}", url_name="field_delete", response=dict)
+def delete_field(request: Any, project: str, field: UUID) -> Any:
+    row = get_scoped_object_or_404(CustomField, bind(request, project), pk=field)
+    return {"people": services.delete_custom_field(row)}
+
+
+@router.patch("/projects/{project}/tags/{uuid:tag}", url_name="tag_update", response=dict)
+def rename_tag(request: Any, project: str, tag: UUID, payload: RenameIn) -> Any:
+    row = get_scoped_object_or_404(Tag, bind(request, project), pk=tag)
+    services.rename_tag(row, _free(Tag, row.workspace, payload.name, but=row.pk))
+    return {"id": str(row.pk), "name": row.name}
+
+
+@router.delete("/projects/{project}/tags/{uuid:tag}", url_name="tag_delete", response=dict)
+def delete_tag(request: Any, project: str, tag: UUID) -> Any:
+    return {"people": services.delete_tag(get_scoped_object_or_404(Tag, bind(request, project), pk=tag))}

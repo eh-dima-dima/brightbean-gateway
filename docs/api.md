@@ -233,6 +233,80 @@ its way, a live automation or a step still sends it. `name_taken`, `not_submitte
 `invalid_template` (422) with `detail.fields`, `meta_refused` (502).
 Deleting removes it here even when Meta refuses.
 
+Paths from here to "Errors" follow `/projects/{p}`.
+
+## People of the panel
+
+| Call | Effect |
+| --- | --- |
+| `PUT /people` | `{"people": [{"key", "name"}]}`, at most 200. The whole list of people who may be given a conversation. `key` is the panel's own id (1–64 of `[A-Za-z0-9_-]`, not `none`), never an address. Repeatable. Somebody missing from the list loses their conversations (nobody has them), their reminders go, the due ones too, and rules naming them lose that action; a rule left without actions is switched off. Answer `{"data": [{"key", "name"}]}`. |
+
+An unknown `key` in any call below: 422 `unknown_person`.
+
+## Conversations: additions
+
+- Every conversation (list and one) also has `"assignee": {"key", "name"} | null` and `"labels": [{"id", "name", "color"}]`.
+- `GET /conversations` also takes `assignee=<key>` or `assignee=none`, and `label=<id>` (repeated: any of them).
+- One conversation also has `"reminders": [{"id", "person": {"key", "name"}, "note", "at", "status": "waiting"|"due"}]`.
+
+| Call | Effect |
+| --- | --- |
+| `PUT /conversations/{id}/assignee` | `{"person": "<key>" \| null}` → `{"assignee"}` |
+| `PUT /conversations/{id}/labels/{label}` | → `{"labels"}`; twice changes nothing. 409 `too_many_labels` above 20. |
+| `DELETE /conversations/{id}/labels/{label}` | → `{"labels"}`; twice changes nothing. |
+| `POST /conversations/{id}/reminders` | `{"token": uuid, "person", "at", "note"}` (`note` ≤ 500) → 201, the reminder. 422 `in_the_past`, `too_far` (a year). Same `token`: the same reminder; 409 `cancelled` when it was put away. |
+| `GET /reminders?person=<key>&offset=` | Waiting and due, due first, then by time; 50 at a time. Each also has `"conversation": {"id", "contact": {"id", "name"}, "channel"}`. → `{"data", "due": <number>, "next_offset"}`. Without `person`: of everybody. |
+| `DELETE /reminders/{id}` | Cancels a waiting one or puts away a due one. 204; again 404. |
+
+## Labels of conversations
+
+| Call | Effect |
+| --- | --- |
+| `GET /labels` | `{"data": [{"id", "name", "color", "conversations": <number>}]}` by name |
+| `POST /labels` | `{"name" ≤ 60, "color": "#rrggbb"}` → 201. 409 `name_taken`. |
+| `PATCH /labels/{id}` | `name`, `color` → 200. 409 `name_taken`. |
+| `DELETE /labels/{id}` | 204. Off every conversation; rules lose that action, a rule left without actions is switched off. |
+
+## Rules for incoming messages
+
+Every enabled rule that fits acts, in order. An assignment never takes a conversation from somebody.
+
+    {"id", "name", "enabled", "conditions": {"channels": [<channel id>], "words": [{"text", "mode": "contains"|"exact"|"any_word"}], "contact": <filter>|null},
+     "actions": {"labels": [<label id>], "person": "<key>"|null, "done": false}, "warnings": []}
+
+| Call | Effect |
+| --- | --- |
+| `GET /rules` | `{"data": [rule]}` in their order |
+| `POST /rules` | A rule at the end. `enabled` defaults to true → 201 |
+| `PUT /rules/{id}` | The whole rule (without `id`, `warnings`) → 200 |
+| `DELETE /rules/{id}` | 204 |
+| `POST /rules/order` | `{"ids": [...]}` → `{"data"}` in the new order |
+| `POST /rules/test` | `{"conditions"}` → `{"checked": 50, "matched": 3, "examples": [{"contact": {"id", "name"}, "text", "at"}]}` (≤ 5), over the last incoming messages. Changes nothing. |
+
+422: `no_conditions`, `no_actions`, `invalid_filter`, `unknown_channel`, `unknown_label`, `unknown_person`. 409 `plan_limit`. A `contact` filter without lines is no condition.
+`contact` is the filter document of segments. `warnings`: `unreadable_filter`, `unknown_channel` when something the rule names is gone.
+
+## Contacts: additions
+
+| Call | Effect |
+| --- | --- |
+| `POST /contacts/bulk` | `{"contacts": [ids ≤ 200], "action": "add_tag"\|"remove_tag"\|"subscribe_series"\|"erase", "tag": "<name>", "series": "<id>"}` → `{"changed", "unchanged", "failed"}`; `failed` are ids that are gone or refused. `erase` cannot be undone: the people are gone from every list at once, the rest is erased in the background. 409 `not_active` when the series is off. |
+| `POST /contacts/import` | One part of a file: `{"rows": [[...]] ≤ 200, "columns": {"0": "first_name", "2": "tags", "3": "field:<id>"}, "existing": "update"\|"skip", "write": false}` → `{"created", "updated", "skipped", "errors": [{"row": 0, "column", "code", "message"}]}`. `write: false` stores nothing and says what would happen. `row` counts from 0 within this part. Columns: `first_name`, `last_name`, `email`, `phone`, `tags` (split by `;` or `,`), `field:<id>`. Somebody is recognised by email, in a row without one by phone; a row with neither always makes a new person, so do not repeat a part that was answered. An empty cell clears nothing. A boolean takes true/false, yes/no, ja/nein, так/ні, 1/0; a date takes 2026-08-21 or 21.08.2026. Error codes: `bad_email`, `bad_value`, `too_long`, `bad_character`, `refused`; `column` is the target (`email`, `field:<id>`) or empty. 422 `no_columns`, `column_twice`, `unknown_field`. |
+| `GET /contacts/export` | Same filters as `GET /contacts`. `text/csv; charset=utf-8` with a BOM, streamed; formulas neutralised. |
+| `POST /fields` | `{"name" ≤ 100, "type": "text"\|"number"\|"boolean"\|"date"\|"datetime"}` → 201 `{"id", "name", "type"}`. 409 `name_taken`. |
+| `PATCH /fields/{id}` | `{"name"}`; the type never changes |
+| `DELETE /fields/{id}` | → `{"people": <number who had a value>}` |
+| `PATCH /tags/{id}` | `{"name"}` → `{"id", "name"}`; 409 `name_taken` |
+| `DELETE /tags/{id}` | → `{"people": <number>}` |
+
+`GET /contact-options` also has `"people"` in every tag: how many carry it.
+
+## Posts of a comment automation
+
+| Call | Effect |
+| --- | --- |
+| `PUT /automations/{key}/posts` | `{"post_ids": [strings of 1–200, at most 50, each once]}`: from now on every comment trigger of this automation listens to these posts only, draft or live. Nothing else changes and a draft graph is not published. → `{"post_ids", "live": bool}`. An empty list is no post at all, never all of them. 409 `no_comment_trigger`, 404 for an unknown key. |
+
 ## Errors
 
 The envelope of the public API: `{"error": {"code", "message", "detail"}}`.

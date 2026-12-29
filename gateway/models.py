@@ -13,6 +13,10 @@
     The caller's own key for a flow. It makes a save idempotent: a retry after a
     lost answer updates the same flow instead of making a second one.
 
+``Person``
+    Somebody of the panel who may be given a conversation, under the panel's own key.
+    Behind it stands a user of Brightbean nobody can sign in with.
+
 ``Profile``
     A name Meta gave for somebody whose first message is on its way to Brightbean.
     The database moves it into the new contact's card and deletes the row. Without a
@@ -28,7 +32,15 @@ from apps.common.models import BaseModel
 from apps.common.scoping import WorkspaceScopedModel
 from django.db import models
 
-__all__ = ["ConnectAttempt", "DeadChannel", "ManagedAutomation", "ManagedWorkspace", "Profile", "ServiceAccount"]
+__all__ = [
+    "ConnectAttempt",
+    "DeadChannel",
+    "ManagedAutomation",
+    "ManagedWorkspace",
+    "Person",
+    "Profile",
+    "ServiceAccount",
+]
 
 
 class ServiceAccount(BaseModel):
@@ -73,6 +85,18 @@ class ManagedAutomation(WorkspaceScopedModel):
         constraints = [
             models.UniqueConstraint(fields=["workspace", "key"], name="gateway_automation_unique_key"),
         ]
+
+    def __str__(self) -> str:
+        return self.key
+
+
+class Person(WorkspaceScopedModel):
+    key = models.CharField(max_length=64)
+    user = models.OneToOneField("accounts.User", on_delete=models.CASCADE, related_name="+")
+
+    class Meta:
+        db_table = "gateway_person"
+        constraints = [models.UniqueConstraint(fields=["workspace", "key"], name="gateway_person_unique_key")]
 
     def __str__(self) -> str:
         return self.key

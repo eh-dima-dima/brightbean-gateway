@@ -18,7 +18,7 @@ from django.http import HttpRequest, JsonResponse
 from ninja import NinjaAPI
 
 from gateway.auth import ManagementAuth
-from gateway.routers import automations, broadcasts, contacts, inbox, projects, sequences, whatsapp
+from gateway.routers import automations, broadcasts, contacts, inbox, projects, sequences, team, whatsapp
 
 api = NinjaAPI(
     title="BrightBean Chat management API",
@@ -46,3 +46,4 @@ api.add_router("", contacts.router)
 api.add_router("", broadcasts.router)
 api.add_router("", sequences.router)
 api.add_router("", whatsapp.router)
+api.add_router("", team.router)

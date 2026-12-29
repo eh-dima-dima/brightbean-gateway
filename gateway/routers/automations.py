@@ -1,6 +1,6 @@
 """Automations: save, switch on, test, import."""
 
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from apps.api.errors import ApiError
@@ -19,6 +19,7 @@ from django.http import Http404
 from ninja import Field, Router, Status
 
 from gateway import automations
+from gateway.content import clean_json
 from gateway.models import ManagedAutomation
 from gateway.sequences import STEP_FOLDER
 from gateway.templates import rework
@@ -41,6 +42,10 @@ class AutomationIn(StrictSchema):
     graph: dict[str, Any]
     triggers: list[TriggerIn] = Field([], max_length=50)
     activate: bool = False
+
+
+class PostsIn(StrictSchema):
+    post_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=50)
 
 
 class ImportIn(StrictSchema):
@@ -191,6 +196,16 @@ def put_automation(request: Any, project: str, key: str, payload: AutomationIn) 
         user=request.user,
     )
     return {**automations.detail(key, flow), "triggers_applied": applied}
+
+
+@router.put("/projects/{project}/automations/{key}/posts", url_name="automation_posts", response=dict)
+def set_posts(request: Any, project: str, key: str, payload: PostsIn) -> Any:
+    """Only these posts from now on. An empty list is no post at all, never every post."""
+    if len(set(payload.post_ids)) != len(payload.post_ids):
+        raise ApiError("A post is named twice.", code="invalid_request", status=422)
+    clean_json(payload.post_ids)
+    flow = automations.set_posts(bind(request, project), key, payload.post_ids)
+    return {"post_ids": payload.post_ids, "live": flow.status == FlowStatus.ACTIVE}
 
 
 @router.post("/projects/{project}/automations/{key}/offline", url_name="automation_offline", response=dict)

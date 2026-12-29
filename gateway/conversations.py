@@ -19,7 +19,18 @@ from apps.messaging.compliance import Allowed, can_send
 from apps.messaging.models import ContactChannelIdentity, Conversation, Message, MessageSource, MessageStatus
 from django.utils import timezone
 
-__all__ = ["FOREVER", "MAX_TEXT", "clean", "compose", "message", "person", "require_writable", "row", "thread"]
+__all__ = [
+    "FOREVER",
+    "MAX_TEXT",
+    "channel",
+    "clean",
+    "compose",
+    "message",
+    "person",
+    "require_writable",
+    "row",
+    "thread",
+]
 
 #: Brightbean's own limit of its reply box.
 MAX_TEXT = 8000
@@ -40,16 +51,20 @@ def _pause(conversation: Conversation) -> dict[str, Any]:
     return {"paused": True, "paused_until": None if until >= FOREVER else until.isoformat()}
 
 
+def channel(conversation: Conversation) -> dict[str, str]:
+    return {
+        "id": str(conversation.channel_connection_id),
+        "platform": conversation.channel_connection.platform,
+        "name": conversation.channel_connection.display_name,
+    }
+
+
 def row(conversation: Conversation, last: Message | None) -> dict[str, Any]:
     moment = conversation.last_message_at
     return {
         "id": str(conversation.pk),
         "contact": person(conversation.contact),
-        "channel": {
-            "id": str(conversation.channel_connection_id),
-            "platform": conversation.channel_connection.platform,
-            "name": conversation.channel_connection.display_name,
-        },
+        "channel": channel(conversation),
         "state": conversation.state,
         "last_message_at": moment.isoformat() if moment else None,
         "preview": rendering.preview_of(last) if last else "",

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from apps.api.errors import ApiError
@@ -22,7 +22,7 @@ from django.http import Http404
 from django.utils import timezone
 from ninja import Field, Query, Router, Status
 
-from gateway import conversations
+from gateway import conversations, team
 from gateway.content import check_time
 from gateway.workspaces import bind
 
@@ -70,21 +70,35 @@ def _conversation(request: Any, project: str, pk: UUID) -> Conversation:
 def list_conversations(
     request: Any,
     project: str,
+    label: Annotated[list[UUID], Query(default_factory=list)],
     state: Literal["open", "done"] = "open",
     channel: UUID | None = None,
+    assignee: str = "",
     q: str = "",
     offset: int = Query(0, ge=0, le=100_000),
 ) -> Any:
     """Newest first. ``unread`` is shared by the project: the panel is one reader."""
     workspace = bind(request, project)
+    who = ""
+    if assignee == team.UNASSIGNED:
+        who = selectors.ASSIGNEE_UNASSIGNED
+    elif assignee:
+        who = str(team.person_named(workspace, assignee).user_id)
     found = selectors.conversations_for(
-        workspace, viewer=request.user, state=state, connection_id=channel or "", search=conversations.clean(q)
+        workspace,
+        viewer=request.user,
+        state=state,
+        connection_id=channel or "",
+        assignee=who,
+        label=label or "",
+        search=conversations.clean(q),
     )
     found = found.filter(contact__status=ContactStatus.ACTIVE)
     page = list(found[offset : offset + selectors.PAGE_SIZE + 1])
     more = len(page) > selectors.PAGE_SIZE
     page = page[: selectors.PAGE_SIZE]
     last = selectors.last_messages_by_conversation(workspace, page)
+    marks = team.marks(workspace, page)
     totals = dict(
         Conversation.objects.for_workspace(workspace)
         .filter(contact__status=ContactStatus.ACTIVE)
@@ -93,7 +107,7 @@ def list_conversations(
         .annotate(total=Count("pk"))
     )
     return {
-        "data": [conversations.row(entry, last.get(entry.pk)) for entry in page],
+        "data": [{**conversations.row(entry, last.get(entry.pk)), **marks[entry.pk]} for entry in page],
         "next_offset": offset + selectors.PAGE_SIZE if more else None,
         "open": totals.get(ConversationState.OPEN, 0),
         "done": totals.get(ConversationState.DONE, 0),
@@ -109,7 +123,15 @@ def get_conversation(
     limit: int = Query(selectors.PAGE_SIZE, ge=1, le=selectors.MAX_THREAD_MESSAGES),
 ) -> Any:
     """The newest ``limit`` messages, oldest first. Reading marks nothing as read."""
-    return conversations.thread(_conversation(request, project, conversation), limit=limit)
+    row = _conversation(request, project, conversation)
+    people = team.people_by_user(row.workspace)
+    return {
+        **conversations.thread(row, limit=limit),
+        **team.marks(row.workspace, [row])[row.pk],
+        "reminders": [
+            team.reminder_out(entry, people) for entry in team.reminders_for(row.workspace, conversation=row)
+        ],
+    }
 
 
 @router.post(

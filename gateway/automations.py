@@ -21,7 +21,7 @@ from django.http import Http404
 from gateway.models import ManagedAutomation
 from gateway.workspaces import lock_workspace
 
-__all__ = ["adopt", "detail", "get", "save", "summary"]
+__all__ = ["adopt", "detail", "get", "save", "set_posts", "summary"]
 
 
 def get(workspace: Any, key: str) -> Flow:
@@ -128,6 +128,19 @@ def save(
                 Trigger.objects.for_workspace(workspace).filter(pk=pk).update(enabled=enabled)
     flow.refresh_from_db()
     return flow, apply_triggers
+
+
+def set_posts(workspace: Any, key: str, post_ids: list[str]) -> Flow:
+    """Which posts the comment triggers listen to, at once and without the draft going live."""
+    with transaction.atomic():
+        lock_workspace(workspace)  # as a save does
+        flow = get(workspace, key)
+        rows = [row for row in triggers.triggers_for(flow) if row.type == TriggerType.COMMENT]
+        if not rows:
+            raise ApiError("This automation does not listen to comments.", code="no_comment_trigger", status=409)
+        for row in rows:
+            triggers.update_trigger(row, config={**row.config_json, "post_scope": "specific", "post_ids": post_ids})
+    return flow
 
 
 def _replace_triggers(flow: Flow, rows: list[Any]) -> dict[Any, bool]:
