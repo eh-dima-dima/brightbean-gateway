@@ -5,9 +5,10 @@ from uuid import UUID
 
 from apps.api.errors import ApiError
 from apps.api.schemas import StrictSchema
+from apps.broadcasts.services import BROADCAST_FOLDER
 from apps.channels import preview, views_preview
 from apps.flows import analytics, services
-from apps.flows.models import FlowStatus
+from apps.flows.models import Flow, FlowStatus
 from apps.flows.picklists import picklists
 from apps.flows.portability import export, imports, library
 from apps.flows.schema import json_schema, limits
@@ -19,6 +20,7 @@ from ninja import Field, Router, Status
 
 from gateway import automations
 from gateway.models import ManagedAutomation
+from gateway.sequences import STEP_FOLDER
 from gateway.templates import rework
 from gateway.templates_de import NAMES
 from gateway.workspaces import bind, lock_workspace
@@ -85,7 +87,16 @@ def template(request: Any, slug: str) -> Any:
 
 @router.get("/projects/{project}/picklists", url_name="picklists", response=dict)
 def project_picklists(request: Any, project: str) -> Any:
-    return picklists(bind(request, project))
+    workspace = bind(request, project)
+    found = picklists(workspace)
+    # The messages of broadcasts and series are automations too, but not ones to choose.
+    hidden = {
+        str(pk)
+        for pk in Flow.objects.for_workspace(workspace)
+        .filter(folder__in=(BROADCAST_FOLDER, STEP_FOLDER), managed__isnull=True)
+        .values_list("pk", flat=True)
+    }
+    return {**found, "flows": [row for row in found["flows"] if row["id"] not in hidden]}
 
 
 @router.get("/projects/{project}/automations", url_name="automations", response=dict)

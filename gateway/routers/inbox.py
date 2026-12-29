@@ -1,7 +1,7 @@
 """Conversations: read, answer, take over from the automation."""
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -23,11 +23,10 @@ from django.utils import timezone
 from ninja import Field, Query, Router, Status
 
 from gateway import conversations
+from gateway.content import check_time
 from gateway.workspaces import bind
 
 router = Router(tags=["inbox"])
-
-MAX_AHEAD = timedelta(days=365)
 
 
 class FileIn(StrictSchema):
@@ -220,12 +219,7 @@ def pause(request: Any, project: str, conversation: UUID, payload: PauseIn) -> A
 def schedule(request: Any, project: str, conversation: UUID, payload: LaterIn) -> Any:
     """Whether it may go out is decided when it is due. A refusal stays in ``scheduled`` as ``failed``."""
     row = _conversation(request, project, conversation)
-    if timezone.is_naive(payload.send_at):
-        raise ApiError("The time needs a time zone.", code="invalid_request", status=422)
-    if payload.send_at <= timezone.now():
-        raise ApiError("Pick a time in the future.", code="in_the_past", status=422)
-    if payload.send_at > timezone.now() + MAX_AHEAD:
-        raise ApiError("Pick a time within a year.", code="too_far", status=422)
+    check_time(payload.send_at)
     # Together: a reply stored without its place in the queue would never go out.
     with transaction.atomic():
         reply = services.schedule_reply(

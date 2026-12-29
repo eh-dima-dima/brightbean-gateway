@@ -9,6 +9,7 @@ from typing import Any
 
 from apps.api.errors import error_response, register_exception_handlers
 from apps.billing.entitlements import PlanLimitError
+from apps.broadcasts.services import BroadcastError
 from apps.campaigns.errors import CampaignsError
 from apps.contacts.conditions import ConditionError
 from apps.contacts.errors import ContactsError
@@ -17,7 +18,7 @@ from django.http import HttpRequest, JsonResponse
 from ninja import NinjaAPI
 
 from gateway.auth import ManagementAuth
-from gateway.routers import automations, contacts, inbox, projects
+from gateway.routers import automations, broadcasts, contacts, inbox, projects, sequences, whatsapp
 
 api = NinjaAPI(
     title="BrightBean Chat management API",
@@ -35,10 +36,13 @@ def _refused(request: HttpRequest, exc: Any) -> JsonResponse:
     return error_response("refused", str(exc), status=422)
 
 
-for _error in (CampaignsError, ConditionError, ContactsError, InboxError, PlanLimitError):
+for _error in (BroadcastError, CampaignsError, ConditionError, ContactsError, InboxError, PlanLimitError):
     api.add_exception_handler(_error, _refused)
 
 api.add_router("", projects.router)
 api.add_router("", automations.router)
 api.add_router("", inbox.router)
 api.add_router("", contacts.router)
+api.add_router("", broadcasts.router)
+api.add_router("", sequences.router)
+api.add_router("", whatsapp.router)

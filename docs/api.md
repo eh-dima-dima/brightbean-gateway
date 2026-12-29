@@ -113,6 +113,126 @@ person and their conversations are out of every list at once.
 
 `POST`, `PUT`, `DELETE …/segments` with `name` and `filter`.
 
+## Broadcasts
+
+One message to many people. `draft` → `scheduled` → `sending` → `sent`, or `cancelled`.
+
+| Call | Effect |
+| --- | --- |
+| `GET /projects/{p}/broadcast-options` | Per channel: blocks, limits, message tags with Meta's rules, approved templates. |
+| `POST …/broadcasts/audience` | `{"channel", "filter"` or `"segment", "message_tag", "template"}`: who would get it now. Stores nothing. |
+| `GET …/broadcasts?status=&channel=&q=&offset=` | 50 at a time, newest first. |
+| `POST …/broadcasts` | A draft. `name` and `channel`, the rest as in `PATCH`. |
+| `GET`, `PATCH`, `DELETE …/broadcasts/{id}` | `PATCH` a draft: `name`, `channel`, `filter` or `segment`, `message` or `template`, `message_tag`, `send_at`. All of it is stored or nothing. Another channel drops the tag and the template. |
+| `POST …/broadcasts/{id}/send` | `{"send_at": null}` is now, or a time with a time zone within a year. |
+| `POST …/cancel`, `POST …/duplicate` | A cancel does not call back what is out. `duplicate` takes `{"name"}` and makes a draft. |
+
+`send` answers 202 when this call started or scheduled it, and 200 with the broadcast as it
+is when that had happened before. So a lost answer is repeated as it was; nothing goes out
+twice. Everybody is counted again at this moment. A refusal is a 409:
+
+| Code | Meaning |
+| --- | --- |
+| `no_content`, `no_audience` | The draft is not finished. |
+| `audience_empty`, `nobody_reachable` | Nobody matches, or nobody may be written to. |
+| `needs_tag`, `needs_template` | `detail.people` are outside the 24 hours. One of them is enough: set a tag or a template, or narrow the audience. |
+| `template_not_approved`, `channel_off`, `plan_limit` | |
+| `already_scheduled` | It has another time. Cancel and duplicate to move it. |
+| `cancelled` | Duplicate it. |
+
+Others: `not_draft`, `not_running` (cancel), `still_running` (delete) are 409. `invalid_message`,
+`too_long`, `file_not_supported`, `missing_variables`, `invalid_tag`, `in_the_past`, `too_far` are 422.
+
+`message` is `{"blocks", "buttons", "quick_replies"}` of a `send_message` step in `GET /schema`.
+Files are `https://` addresses. `template` is `{"id", "variables": {"body.1": "{{first_name}}"}}`
+with a value for each of its `slots`. A `filter` of `{"match": "all", "rules": []}` is everybody.
+
+    POST /projects/p1/broadcasts/audience
+    {"total": 4, "reachable": 1, "skipped": [
+      {"code": "needs_tag", "people": 2, "names": ["Late"]},
+      {"code": "opted_out", "people": 1, "names": ["Gone"]}]}
+
+    GET /projects/p1/broadcasts/{id}
+    {"id": "…", "name": "News", "status": "sent",
+     "channel": {"id": "…", "platform": "messenger", "name": "Page"},
+     "send_at": "…", "started_at": "…", "finished_at": "…", "created_at": "…",
+     "people": 4,
+     "counts": {"waiting": 0, "sent": 3, "delivered": 2, "read": 1, "failed": 0, "skipped": 1, "cancelled": 0},
+     "send_time_chosen": true, "filter": {"match": "all", "rules": []}, "segment": null,
+     "message": {"blocks": [{"type": "text", "text": "Hello"}], "buttons": [], "quick_replies": []},
+     "template": null, "message_tag": "ACCOUNT_UPDATE", "warnings": [], "expanding": false,
+     "skipped": [{"code": "opted_out", "people": 1}], "clicks": 0}
+
+The list has the fields up to `counts`. `delivered` and `read` are parts of `sent`, and stay 0
+where the platform reports nothing. While `expanding` is true, `people` still grows.
+`no_connection` in a preview are addresses from an import: sending takes them in.
+
+Archiving a project cancels its broadcasts and pauses its series.
+
+## Series
+
+A series writes to a person step by step, each step some time after the one before.
+`draft` takes nobody in; `active` does. Going back to `draft` is a pause for new people
+only: whoever is inside goes on. To stop them, remove them or delete the series.
+
+| Call | Effect |
+| --- | --- |
+| `GET …/sequences?q=&offset=`, `POST …/sequences` | `{"name"}`; a name is taken once per project (422). |
+| `GET`, `PATCH`, `DELETE …/sequences/{id}` | `PATCH` takes `name` and `status`: `active` or `draft`. |
+| `POST …/sequences/{id}/steps` | `position` (the next free place), `delay`, `window`, and `message`, `template` or `automation`. |
+| `PATCH`, `DELETE …/steps/{step}` | Any of them. `position` moves the step. |
+| `GET …/people?status=active|completed|unsubscribed&offset=` | |
+| `POST …/people` | `{"contact"}`. 201: starts at step 1. 200: is or was in it, nothing happens. |
+| `DELETE …/people/{contact}` | No further step. |
+
+Every step call answers the whole series. The panel writes the words of a step in `message`,
+the shape of a broadcast; the gateway keeps the automation that Brightbean needs behind it.
+`automation` is the key of one of the panel's own, switched on, instead. `template` may
+stand beside `message`, which then goes to people on other channels.
+
+A repeated `POST …/steps` finds its place taken (`position_taken`). To start somebody
+again, send the `id` of their last run as `after`; a repeat of that starts nothing either.
+
+    GET /projects/p1/sequences/{id}
+    {"id": "…", "name": "Welcome", "status": "active", "steps_count": 1, "updated_at": "…",
+     "people": {"active": 1, "started": 5, "completed": 3},
+     "steps": [{"id": "…", "position": 1, "delay": {"value": 2, "unit": "hours"},
+       "window": {"days": ["mon"], "start": "09:00", "end": "17:00", "contact_timezone": true},
+       "message": {"blocks": [{"type": "text", "text": "Hi"}], "buttons": [], "quick_replies": []},
+       "template": null, "automation": null, "live": true, "waiting": 1}]}
+
+    GET /projects/p1/sequences/{id}/people
+    {"data": [{"id": "…", "contact": {"id": "…", "name": "Olena"}, "status": "active",
+       "next_step": 1, "next_at": "…", "last_at": null, "added_at": "…"}], "total": 1, "next_offset": null}
+
+409: `no_steps`, `step_not_live`, `last_step`, `position_taken`, `not_active`, `not_live`,
+`no_channel`, `plan_limit`, `template_not_approved`. 422: `invalid_window`, `invalid_position` and
+those of a message.
+
+New words count from the next message on. A new delay does not move people who already wait.
+The channel is the one the person wrote on last.
+
+## WhatsApp templates
+
+`GET …/whatsapp-templates?channel=&status=&offset=`, `POST …/whatsapp-templates`,
+`GET`, `PUT`, `DELETE …/whatsapp-templates/{id}`, `POST …/{id}/submit`, `POST …/{id}/refresh`.
+
+`{"channel", "name", "language", "category", "header", "body", "footer", "quick_replies",
+"url_button": {"text", "url"}}` makes a draft. `submit` hands it to Meta; repeated, it changes
+nothing. `status` is `draft`, `pending`, `approved` or `rejected`, which also covers a template Meta
+paused or disabled; `rejected_reason` is Meta's word. Pending ones are asked about every
+hour, approved ones only by `refresh`.
+
+    {"id": "…", "channel": {"id": "…", "platform": "whatsapp", "name": "+49 …"}, "name": "order_shipped",
+     "language": "de", "category": "utility", "status": "rejected", "rejected_reason": "PAUSED",
+     "header": "", "body": "Hallo {{1}}", "footer": "", "quick_replies": ["Danke"],
+     "url_button": null, "slots": ["body.1"], "updated_at": "…"}
+
+`not_editable` (409): only a draft or a rejected one can be changed. `in_use` (409): a broadcast on
+its way, a live automation or a step still sends it. `name_taken`, `not_submitted` (409),
+`invalid_template` (422) with `detail.fields`, `meta_refused` (502).
+Deleting removes it here even when Meta refuses.
+
 ## Errors
 
 The envelope of the public API: `{"error": {"code", "message", "detail"}}`.

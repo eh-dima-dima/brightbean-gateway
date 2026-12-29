@@ -6,6 +6,9 @@ from uuid import uuid4
 
 from apps.accounts.models import User
 from apps.billing.entitlements import check_can_add_workspace, organization_locked
+from apps.broadcasts.models import LIVE_STATUSES, Broadcast
+from apps.broadcasts.services import BroadcastError, cancel_broadcast
+from apps.campaigns.models import Sequence, SequenceStatus
 from apps.channels.models import ChannelConnection, ConnectionStatus
 from apps.flows import services as flows
 from apps.flows.models import Flow, FlowStatus
@@ -94,6 +97,15 @@ def archive_workspace(workspace: Workspace) -> None:
         # A broadcast's own flow is not one to take offline; its channel is off.
         with suppress(flows.FlowNotLiveError):
             flows.take_offline(flow)
+    with transaction.atomic():
+        # A call to send holds the workspace: afterwards its broadcast is here to be seen.
+        Workspace.objects.select_for_update(no_key=True).get(pk=workspace.pk)
+        for broadcast in Broadcast.objects.for_workspace(workspace).filter(status__in=LIVE_STATUSES):
+            # It may have finished since the line above.
+            with suppress(BroadcastError):
+                cancel_broadcast(broadcast)
+    # Its steps are off now, so people would walk through it and get nothing.
+    Sequence.objects.for_workspace(workspace).filter(status=SequenceStatus.ACTIVE).update(status=SequenceStatus.DRAFT)
     workspace.is_archived = True
     workspace.save(update_fields=["is_archived", "updated_at"])
 
