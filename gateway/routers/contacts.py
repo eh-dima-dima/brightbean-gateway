@@ -28,7 +28,7 @@ from apps.flows.triggers.entrypoints import connection_for_contact
 from apps.messaging import services as messaging
 from apps.messaging.models import ContactChannelIdentity, Conversation
 from apps.queueing.locks import contact_lock
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Count, Q
 from django.http import Http404, StreamingHttpResponse
 from ninja import Field, Query, Router, Status
@@ -364,8 +364,12 @@ def bulk(request: Any, project: str, payload: BulkIn) -> Any:
     changed, failed = 0, [str(pk) for pk in wanted if pk not in found]
     for row in found.values():
         try:
-            changed += bool(act(row))
+            with transaction.atomic():
+                changed += bool(act(row))
         except (ApiError, ContactsError):
+            failed.append(str(row.pk))
+        except DatabaseError:
+            logger.exception("One of many contacts could not be changed.")
             failed.append(str(row.pk))
     return {"changed": changed, "unchanged": len(wanted) - changed - len(failed), "failed": failed}
 

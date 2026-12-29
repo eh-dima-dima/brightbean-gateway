@@ -8,8 +8,10 @@ from threading import Barrier
 from typing import Any
 
 import pytest
+from apps.api.models import OutboundWebhook
 from apps.billing.entitlements import count_seats
-from apps.contacts.models import Contact, ContactErasure, CustomField
+from apps.contacts import services
+from apps.contacts.models import Contact, ContactErasure, CustomField, Tag
 from apps.contacts.services import create_contact
 from apps.flows.models import FlowStatus
 from apps.flows.tests.routing_support import routing_adapter
@@ -18,8 +20,10 @@ from apps.flows.triggers.pipeline import route_events
 from apps.inbox.models import InboxReminder, InboxRule
 from apps.messaging.models import ContactChannelIdentity, Conversation
 from apps.notifications.models import NotificationDelivery
+from apps.queueing.models import ScheduledAction
 from apps.queueing.worker import process_action
 from django.db import connection as database
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from gateway.models import ImportPart, Person
@@ -115,11 +119,27 @@ class TestPeople:
 
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT count(*) FROM pg_constraint WHERE"
+                "SELECT count(*), count(*) FILTER (WHERE confdeltype = 'c') FROM pg_constraint WHERE"
                 " conrelid IN ('gateway_person'::regclass, 'gateway_import_part'::regclass)"
-                " AND contype = 'f' AND confdeltype <> 'c'"
+                " AND contype = 'f'"
             )
-            assert cursor.fetchone() == (0,)
+            assert cursor.fetchone() == (3, 3)
+
+    def test_the_contact_is_held_before_the_workspace(self, team: Any) -> None:
+        """Brightbean's worker and rules hold the contact first: the other order could overwrite or deadlock."""
+        row = write_in(team)
+        made = call("post", at(row, "/reminders"), reminder()).json()["id"]
+        call("post", at(row, "/reminders"), reminder())
+        for method, path, body, then in (
+            ("put", at(row, "/assignee"), {"person": "acc_1"}, "workspaces_workspace"),
+            ("delete", f"{P}/reminders/{made}", None, "inbox_"),
+            ("put", f"{P}/people", {"people": [BEN]}, "workspaces_workspace"),
+        ):
+            with CaptureQueriesContext(database) as seen:
+                assert call(method, path, body).status_code in {200, 204}
+            locks = [q["sql"] for q in seen if "pg_advisory_xact_lock" in q["sql"] or "FOR " in q["sql"]]
+            assert "pg_advisory_xact_lock" in locks[0], path
+            assert then in locks[1], path
 
 
 class TestConversations:
@@ -169,7 +189,8 @@ class TestConversations:
 
     def test_nothing_of_another_project_is_reachable(self, team: Any, elsewhere: Any) -> None:
         mine, theirs, mark = write_in(team), write_in(elsewhere), label("Theirs", "p2")
-        assert code(call("put", at(mine, "/assignee"), {"person": "foreign"})) == (422, "unknown_person")
+        for stranger in ("foreign", ""):
+            assert code(call("put", at(mine, "/assignee"), {"person": stranger})) == (422, "unknown_person")
         assert call("put", at(mine, f"/labels/{mark}")).status_code == 404
         assert call("put", at(theirs, "/assignee"), {"person": "acc_1"}).status_code == 404
         assert code(call("post", f"{P}/rules", rule(actions={"labels": [mark]}))) == (422, "unknown_label")
@@ -235,6 +256,11 @@ class TestRules:
         assert code(call("post", f"{P}/rules", rule(conditions={}))) == (422, "no_conditions")
         assert code(call("post", f"{P}/rules", rule(conditions=everybody))) == (422, "no_conditions")
         assert code(call("post", f"{P}/rules", rule(actions={}))) == (422, "no_actions")
+        # Dropped in silence they would leave a rule that does less than it says.
+        blank = {"words": [{"text": "price"}, {"text": "  "}]}
+        assert code(call("post", f"{P}/rules", rule(conditions=blank))) == (422, "blank_word")
+        nobody = rule(actions={"person": "", "done": True})
+        assert code(call("post", f"{P}/rules", nobody)) == (422, "unknown_person")
         broken = {"contact": {"match": "all", "rules": [{"source": "tag", "op": "has", "key": str(uuid.uuid4())}]}}
         assert code(call("post", f"{P}/rules", rule(conditions=broken))) == (422, "invalid_filter")
 
@@ -307,11 +333,65 @@ class TestManyContacts:
             ({"0": "email", "1": "email"}, "column_twice"),
             ({"0": f"field:{uuid.uuid4()}"}, "unknown_field"),
             ({"0": "status"}, "unknown_field"),
+            ({"9" * 5000: "email"}, "invalid_request"),
         ],
     )
     def test_columns_that_cannot_be(self, project: Any, columns: Any, expected: str) -> None:
         refused = call("post", f"{P}/contacts/import", {"columns": columns, "rows": [["a", "b"]]})
         assert code(refused) == (422, expected)
+
+    def test_the_dry_run_knows_a_person_by_what_the_rows_before_left(self, project: Any) -> None:
+        create_contact(project, first_name="Old", email="old@example.com", phone="+490")
+        OutboundWebhook.objects.create(
+            workspace=project, url="https://example.com/", secret="s", events=["contact.created", "contact.tag_added"]
+        )
+        body = {
+            "columns": {"0": "email", "1": "phone", "2": "tags"},
+            "rows": [
+                ["a@example.com", "+49  1", "vip"],
+                ["", "+49 1", ""],
+                ["old@example.com", "+492", ""],
+                ["", "+492", ""],
+                ["", "+490", ""],
+            ],
+        }
+        dry = call("post", f"{P}/contacts/import", body).json()
+        assert dry == {"created": 2, "updated": 3, "skipped": 0, "errors": []}
+        assert Contact.objects.for_workspace(project).count() == 1
+        assert not Tag.objects.for_workspace(project).exists()
+        assert not ScheduledAction.objects.for_workspace(project).exists()
+
+        assert call("post", f"{P}/contacts/import", {**body, "write": True, "token": str(uuid.uuid4())}).json() == dry
+        assert ScheduledAction.objects.for_workspace(project).count() == 3
+
+    def test_a_row_that_cannot_be_stored_stops_no_other(self, project: Any, monkeypatch: Any) -> None:
+        body = {
+            "columns": {"0": "first_name", "1": "phone", "2": "tags"},
+            "rows": [["x" * 151, "", ""], ["", "1" * 33, ""], ["\ud800", "", ""], ["A", "", "broken"], ["B", "", "ok"]],
+            "write": True,
+            "token": str(uuid.uuid4()),
+        }
+        real = services.add_tag
+
+        def add_tag(contact: Any, tag: Any) -> bool:
+            if tag.name == "broken":
+                with database.cursor() as cursor:
+                    cursor.execute("SELECT 1/0")
+            return real(contact, tag)
+
+        monkeypatch.setattr(services, "add_tag", add_tag)
+        done = call("post", f"{P}/contacts/import", body).json()
+        assert [(entry["row"], entry["column"], entry["code"]) for entry in done["errors"]] == [
+            (0, "first_name", "too_long"),
+            (1, "phone", "too_long"),
+            (2, "", "bad_character"),
+            (3, "", "refused"),
+        ]
+        assert [row.first_name for row in Contact.objects.for_workspace(project)] == ["B"]
+
+        ids = [str(row.pk) for row in Contact.objects.for_workspace(project)]
+        many = {"contacts": ids, "action": "add_tag", "tag": "broken"}
+        assert call("post", f"{P}/contacts/bulk", many).json() == {"changed": 0, "unchanged": 0, "failed": ids}
 
     def test_an_export_starts_no_formula(self, project: Any) -> None:
         create_contact(project, first_name="=HYPERLINK(1)")
@@ -341,8 +421,6 @@ class TestManyContacts:
         assert call("get", f"{P}/contacts").json()["total"] == 0
         for record in ContactErasure.objects.for_workspace(project):
             assert record.status == "pending"
-        from apps.queueing.models import ScheduledAction
-
         for action in ScheduledAction.objects.for_workspace(project).filter(type="contact_erasure"):
             process_action(action)
         assert not Contact.objects.for_workspace(project).filter(pk__in=ids).exists()

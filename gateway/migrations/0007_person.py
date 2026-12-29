@@ -6,6 +6,18 @@ import django.db.models.manager
 from django.conf import settings
 from django.db import migrations, models
 
+# As in 0002: Brightbean does not know these tables, so the database removes the rows itself.
+KEYS = """
+ALTER TABLE gateway_person
+  ADD CONSTRAINT gateway_person_workspace_fk FOREIGN KEY (workspace_id) REFERENCES workspaces_workspace (id)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT gateway_person_user_fk FOREIGN KEY (user_id) REFERENCES accounts_user (id)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE gateway_import_part
+  ADD CONSTRAINT gateway_import_part_workspace_fk FOREIGN KEY (workspace_id) REFERENCES workspaces_workspace (id)
+    ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+"""
+
 
 class Migration(migrations.Migration):
 
@@ -16,6 +28,8 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        # rather fail and be tried again (start.sh) than hold up messages
+        migrations.RunSQL("SET LOCAL lock_timeout = '3s'", migrations.RunSQL.noop),
         migrations.CreateModel(
             name='ImportPart',
             fields=[
@@ -24,7 +38,7 @@ class Migration(migrations.Migration):
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('token', models.UUIDField()),
                 ('result', models.JSONField(default=dict)),
-                ('workspace', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='%(class)ss', to='workspaces.workspace')),
+                ('workspace', models.ForeignKey(db_constraint=False, on_delete=django.db.models.deletion.CASCADE, related_name='%(class)ss', to='workspaces.workspace')),
             ],
             options={
                 'db_table': 'gateway_import_part',
@@ -41,8 +55,8 @@ class Migration(migrations.Migration):
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('key', models.CharField(max_length=64)),
-                ('user', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='+', to=settings.AUTH_USER_MODEL)),
-                ('workspace', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='%(class)ss', to='workspaces.workspace')),
+                ('user', models.OneToOneField(db_constraint=False, on_delete=django.db.models.deletion.CASCADE, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('workspace', models.ForeignKey(db_constraint=False, on_delete=django.db.models.deletion.CASCADE, related_name='%(class)ss', to='workspaces.workspace')),
             ],
             options={
                 'db_table': 'gateway_person',
@@ -50,6 +64,15 @@ class Migration(migrations.Migration):
             },
             managers=[
                 ('all_objects', django.db.models.manager.Manager()),
+            ],
+        ),
+        migrations.RunSQL(
+            KEYS,
+            migrations.RunSQL.noop,
+            state_operations=[
+                migrations.AlterField('person', 'workspace', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='%(class)ss', to='workspaces.workspace')),
+                migrations.AlterField('person', 'user', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='+', to=settings.AUTH_USER_MODEL)),
+                migrations.AlterField('importpart', 'workspace', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='%(class)ss', to='workspaces.workspace')),
             ],
         ),
     ]

@@ -65,7 +65,9 @@ def _conditions(workspace: Any, given: ConditionsIn) -> dict[str, Any]:
             raise ApiError("No such channel.", code="unknown_channel", status=422)
         document["channel"] = {"connection_ids": sorted(channels)}
     words = [{"text": clean(word.text), "mode": word.mode} for word in given.words]
-    if any(word["text"] for word in words):
+    if not all(word["text"] for word in words):
+        raise ApiError("A word is empty.", code="blank_word", status=422)
+    if words:
         document["keywords"] = words
     # A filter without a line fits everybody, which is no condition at all.
     if given.contact and given.contact.get("rules") != []:
@@ -85,7 +87,7 @@ def _actions(workspace: Any, given: ActionsIn) -> list[dict[str, Any]]:
     if ConversationLabel.objects.for_workspace(workspace).filter(pk__in=labels).count() != len(labels):
         raise ApiError("No such label.", code="unknown_label", status=422)
     actions: list[dict[str, Any]] = [{"type": "add_label", "label_id": pk} for pk in labels]
-    if given.person:
+    if given.person is not None:
         user = team.person_named(workspace, given.person).user_id
         actions.append({"type": "assign_to_member", "user_id": str(user)})
     if given.done:

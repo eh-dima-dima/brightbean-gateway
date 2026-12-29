@@ -25,6 +25,7 @@ from apps.members.roles import WorkspaceRole
 from apps.messaging import services as messaging
 from apps.messaging.models import Conversation
 from apps.notifications.models import NotificationSetting
+from apps.queueing.locks import contact_lock
 from apps.queueing.models import ActionStatus
 from django.db import transaction
 from django.db.models import Case, Count, IntegerField, Q, Value, When
@@ -73,6 +74,7 @@ def people_by_user(workspace: Any) -> dict[Any, dict[str, str]]:
 
 def set_people(workspace: Any, wanted: dict[str, str]) -> list[dict[str, str]]:
     with transaction.atomic():
+        _hold_reminded(workspace, set(wanted))
         lock_workspace(workspace)
         current = {row.key: row for row in Person.objects.for_workspace(workspace).select_related("user")}
         gone = [row for key, row in current.items() if key not in wanted]
@@ -91,12 +93,21 @@ def set_people(workspace: Any, wanted: dict[str, str]) -> list[dict[str, str]]:
     return [{"key": key, "name": name} for key, name in wanted.items()]
 
 
+def _pending(workspace: Any, users: Any) -> Any:
+    return InboxReminder.objects.for_workspace(workspace).filter(recipient_id__in=users, status=DeferredStatus.PENDING)
+
+
+def _hold_reminded(workspace: Any, staying: set[str]) -> None:
+    """Brightbean's worker sends a reminder under the contact's lock, and that one comes before the workspace."""
+    leaving = Person.objects.for_workspace(workspace).exclude(key__in=staying).values("user_id")
+    for contact in sorted(set(_pending(workspace, leaving).values_list("conversation__contact_id", flat=True))):
+        with contact_lock(contact):  # held until the end of the transaction
+            pass
+
+
 def _remove(workspace: Any, gone: list[Person]) -> None:
     users = [row.user_id for row in gone]
-    waiting = InboxReminder.objects.for_workspace(workspace).filter(
-        recipient_id__in=users, status=DeferredStatus.PENDING
-    )
-    for reminder in waiting:
+    for reminder in _pending(workspace, users):
         services.cancel_reminder(reminder)
     names = {str(user) for user in users}
     drop_actions(workspace, lambda action: action.get("user_id") in names)
@@ -139,10 +150,11 @@ def assignee_out(row: Conversation) -> dict[str, str] | None:
 
 
 def assign(row: Conversation, key: str | None) -> None:
-    with transaction.atomic():
+    # The contact first, as everywhere: a rule at work on a message is through before, or steps aside.
+    with transaction.atomic(), contact_lock(row.contact_id):
         # Against the person being removed from the project at this moment.
         lock_workspace(row.workspace)
-        messaging.assign_conversation(row, person_named(row.workspace, key).user if key else None)
+        messaging.assign_conversation(row, person_named(row.workspace, key).user if key is not None else None)
 
 
 # ----- labels -----
@@ -239,8 +251,12 @@ def remind(row: Conversation, *, token: UUID, person: str, at: Any, note: str, b
 
 
 def cancel_reminder(workspace: Any, pk: UUID) -> None:
-    with transaction.atomic():
-        row = InboxReminder.objects.for_workspace(workspace).select_for_update().filter(pk=pk).first()
+    rows = InboxReminder.objects.for_workspace(workspace).filter(pk=pk)
+    contact = rows.values_list("conversation__contact_id", flat=True).first()
+    if contact is None:
+        raise Http404("No such reminder.")
+    with transaction.atomic(), contact_lock(contact):
+        row = rows.select_for_update().first()
         if row is None:
             raise Http404("No such reminder.")
         if row.status == DeferredStatus.SENT:

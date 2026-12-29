@@ -241,7 +241,7 @@ Paths from here to "Errors" follow `/projects/{p}`.
 | --- | --- |
 | `PUT /people` | `{"people": [{"key", "name"}]}`, at most 200. The whole list of people who may be given a conversation. `key` is the panel's own id (1–64 of `[A-Za-z0-9_-]`, not `none`), never an address. Repeatable. Somebody missing from the list loses their conversations (nobody has them), their reminders go, the due ones too, and rules naming them lose that action; a rule left without actions is switched off. Answer `{"data": [{"key", "name"}]}`. |
 
-An unknown `key` in any call below: 422 `unknown_person`.
+An unknown `key` in any call below, `""` included: 422 `unknown_person`. Only `null` means nobody.
 
 ## Conversations: additions
 
@@ -283,15 +283,15 @@ Every enabled rule that fits acts, in order. An assignment never takes a convers
 | `POST /rules/order` | `{"ids": [...]}` → `{"data"}` in the new order |
 | `POST /rules/test` | `{"conditions"}` → `{"checked": 50, "matched": 3, "examples": [{"contact": {"id", "name"}, "text", "at"}]}` (≤ 5), over the last incoming messages. Changes nothing. |
 
-422: `no_conditions`, `no_actions`, `invalid_filter`, `unknown_channel`, `unknown_label`, `unknown_person`. 409 `plan_limit`. A `contact` filter without lines is no condition.
+422: `no_conditions`, `blank_word`, `no_actions`, `invalid_filter`, `unknown_channel`, `unknown_label`, `unknown_person`. 409 `plan_limit`. A `contact` filter without lines is no condition.
 `contact` is the filter document of segments. `warnings`: `unreadable_filter`, `unknown_channel` when something the rule names is gone.
 
 ## Contacts: additions
 
 | Call | Effect |
 | --- | --- |
-| `POST /contacts/bulk` | `{"contacts": [ids ≤ 200], "action": "add_tag"\|"remove_tag"\|"subscribe_series"\|"erase", "tag": "<name>", "series": "<id>"}` → `{"changed", "unchanged", "failed"}`; `failed` are ids that are gone or refused. `erase` cannot be undone: the people are gone from every list at once, the rest is erased in the background. 409 `not_active` when the series is off. |
-| `POST /contacts/import` | One part of a file: `{"rows": [[...]] ≤ 200, "columns": {"0": "first_name", "2": "tags", "3": "field:<id>"}, "existing": "update"\|"skip", "write": false, "token": uuid}` → `{"created", "updated", "skipped", "errors": [{"row": 0, "column", "code", "message"}]}`. `write: false` stores nothing and says what would happen. `write: true` needs a `token`, one per part (422 without): the same token again answers the stored result and writes nothing, for 7 days. `row` counts from 0 within this part. Columns: `first_name`, `last_name`, `email`, `phone`, `tags` (split by `;` or `,`), `field:<id>`. Somebody is recognised by email, in a row without one by phone; a row with neither always makes a new person. An empty cell clears nothing. A boolean takes true/false, yes/no, ja/nein, так/ні, 1/0; a date takes 2026-08-21 or 21.08.2026. Error codes: `bad_email`, `bad_value`, `too_long`, `bad_character`, `refused`; `column` is the target (`email`, `field:<id>`) or empty. 422 `no_columns`, `column_twice`, `unknown_field`. |
+| `POST /contacts/bulk` | `{"contacts": [ids ≤ 200], "action": "add_tag"\|"remove_tag"\|"subscribe_series"\|"erase", "tag": "<name>", "series": "<id>"}` → `{"changed", "unchanged", "failed"}`; `failed` are ids that are gone or refused. `erase` cannot be undone: the people are gone from every list at once, the rest is erased in the background. 409 `not_active` when the series is off. `add_tag` can start live automations that listen for "tag added", for every person who did not have the tag. |
+| `POST /contacts/import` | One part of a file: `{"rows": [[...]] ≤ 200, "columns": {"0": "first_name", "2": "tags", "3": "field:<id>"}, "existing": "update"\|"skip", "write": false, "token": uuid}` → `{"created", "updated", "skipped", "errors": [{"row": 0, "column", "code", "message"}]}`. `write: false` stores nothing and says exactly what this part would do; it does not know the other parts of the file. `write: true` needs a `token`, one per part (422 without): the same token again answers the stored result and writes nothing, for 7 days. `row` counts from 0 within this part. Columns: `first_name`, `last_name`, `email`, `phone`, `tags` (split by `;` or `,`), `field:<id>`. Somebody is recognised by email, in a row without one by phone; a row with neither always makes a new person. Repeated spaces in the four system columns become one. An empty cell clears nothing. A boolean takes true/false, yes/no, ja/nein, так/ні, 1/0; a date takes 2026-08-21 or 21.08.2026. Error codes: `bad_email`, `bad_value`, `too_long` (names 150, email 254, phone 32, a tag 100 characters, or the whole row), `bad_character`, `refused` (the row could not be stored; the others are); `column` is the target (`email`, `field:<id>`) or empty. Writing can start live automations that listen for "contact created" or "tag added", for every row. 422 `no_columns`, `column_twice`, `unknown_field`. |
 | `GET /contacts/export` | Same filters as `GET /contacts`. `text/csv; charset=utf-8` with a BOM, streamed; formulas neutralised. |
 | `POST /fields` | `{"name" ≤ 100, "type": "text"\|"number"\|"boolean"\|"date"\|"datetime"}` → 201 `{"id", "name", "type"}`. 409 `name_taken`. |
 | `PATCH /fields/{id}` | `{"name"}`; the type never changes |
