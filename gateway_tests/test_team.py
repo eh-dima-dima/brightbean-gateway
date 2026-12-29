@@ -3,6 +3,8 @@
 
 import datetime as dt
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -17,9 +19,10 @@ from apps.inbox.models import InboxReminder, InboxRule
 from apps.messaging.models import ContactChannelIdentity, Conversation
 from apps.notifications.models import NotificationDelivery
 from apps.queueing.worker import process_action
+from django.db import connection as database
 from django.utils import timezone
 
-from gateway.models import Person
+from gateway.models import ImportPart, Person
 from gateway_tests.test_broadcasts import STEP, text
 from gateway_tests.test_inbox import at, write_in
 from gateway_tests.test_management_api import _enabled, automation, call, project  # noqa: F401
@@ -112,7 +115,8 @@ class TestPeople:
 
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT count(*) FROM pg_constraint WHERE conrelid = 'gateway_person'::regclass"
+                "SELECT count(*) FROM pg_constraint WHERE"
+                " conrelid IN ('gateway_person'::regclass, 'gateway_import_part'::regclass)"
                 " AND contype = 'f' AND confdeltype <> 'c'"
             )
             assert cursor.fetchone() == (0,)
@@ -280,11 +284,14 @@ class TestManyContacts:
             (4, "email", "bad_email"),
             (5, f"field:{agreed}", "bad_value"),
         ]
-        assert call("post", f"{P}/contacts/import", {**body, "write": True}).json() == dry
+        stored = {**body, "write": True, "token": str(uuid.uuid4())}
+        assert call("post", f"{P}/contacts/import", stored).json() == dry
         assert Contact.objects.for_workspace(project).count() == 3
         assert Contact.objects.for_workspace(project).get(email="old@example.com").phone == "+492"
 
-        skipped = call("post", f"{P}/contacts/import", {**body, "existing": "skip", "write": True}).json()
+        skipped = call(
+            "post", f"{P}/contacts/import", {**stored, "existing": "skip", "token": str(uuid.uuid4())}
+        ).json()
         assert (skipped["created"], skipped["updated"], skipped["skipped"]) == (0, 0, 5)
 
         # What goes out comes in again unchanged.
@@ -345,6 +352,10 @@ class TestManyContacts:
         field = call("post", f"{P}/fields", {"name": "City", "type": "text"}).json()
         assert code(call("post", f"{P}/fields", {"name": "city", "type": "text"})) == (409, "name_taken")
         call("put", f"{P}/contacts/{row.pk}/fields/{field['id']}", {"value": "Berlin"})
+        gone = create_contact(project, first_name="B")
+        call("put", f"{P}/contacts/{gone.pk}/fields/{field['id']}", {"value": "Bonn"})
+        Contact.objects.for_workspace(project).filter(pk=gone.pk).update(status="deleted")
+        assert call("get", f"{P}/contact-options").json()["fields"] == [{**field, "people": 1}]
         assert call("patch", f"{P}/fields/{field['id']}", {"name": "Town"}).json() == {**field, "name": "Town"}
         assert call("delete", f"{P}/fields/{field['id']}").json() == {"people": 1}
         assert not CustomField.objects.for_workspace(project).exists()
@@ -395,3 +406,43 @@ class TestPosts:
         assert call("put", f"{P}/automations/none/posts", {"post_ids": []}).status_code == 404
         call("put", f"{P}/automations/k1", automation())
         assert code(call("put", f"{P}/automations/k1/posts", {"post_ids": []})) == (409, "no_comment_trigger")
+
+
+def part(**extra: Any) -> dict[str, Any]:
+    """Somebody without an address: nothing but the token could tell a repeat."""
+    return {"columns": {"0": "first_name"}, "rows": [["Nameless"]], "write": True, **extra}
+
+
+def test_a_part_is_remembered_for_a_week(project: Any) -> None:
+    assert code(call("post", f"{P}/contacts/import", part())) == (422, "invalid_request")
+    token = str(uuid.uuid4())
+    first = call("post", f"{P}/contacts/import", part(token=token)).json()
+    assert call("post", f"{P}/contacts/import", part(token=token)).json() == first
+    assert first["created"] == Contact.objects.for_workspace(project).count() == 1
+
+    # A refused part leaves no memory behind.
+    other = str(uuid.uuid4())
+    assert call("post", f"{P}/contacts/import", part(token=other, columns={})).status_code == 422
+    assert call("post", f"{P}/contacts/import", part(token=other)).json()["created"] == 1
+
+    old = timezone.now() - dt.timedelta(days=8)
+    ImportPart.objects.for_workspace(project).filter(token=token).update(created_at=old)
+    call("post", f"{P}/contacts/import", part(token=str(uuid.uuid4())))
+    assert not ImportPart.objects.for_workspace(project).filter(token=token).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_part_sent_four_times_at_once_is_stored_once(project: Any) -> None:
+    body, gate = part(token=str(uuid.uuid4())), Barrier(4)
+
+    def send(_: int) -> Any:
+        try:
+            gate.wait(timeout=20)
+            return call("post", f"{P}/contacts/import", body).json()
+        finally:
+            database.close()
+
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(send, range(4)))
+    assert answers == [{"created": 1, "updated": 0, "skipped": 0, "errors": []}] * 4
+    assert Contact.objects.for_workspace(project).count() == 1

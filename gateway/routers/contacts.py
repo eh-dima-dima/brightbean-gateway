@@ -161,12 +161,19 @@ def options(request: Any, project: str) -> Any:
     config = builder_config(workspace)
     active = Count("contact_tags", filter=Q(contact_tags__contact__status=ContactStatus.ACTIVE))
     people = dict(Tag.objects.for_workspace(workspace).order_by().annotate(total=active).values_list("pk", "total"))
+    active = Count("values", filter=Q(values__contact__status=ContactStatus.ACTIVE))
+    filled = dict(
+        CustomField.objects.for_workspace(workspace).order_by().annotate(total=active).values_list("pk", "total")
+    )
     documents = dict(Segment.objects.for_workspace(workspace).values_list("pk", "filter_json"))
     return {
         "tags": [
             {"id": row["value"], "name": row["label"], "people": people[UUID(row["value"])]} for row in config["tags"]
         ],
-        "fields": [{"id": row["value"], "name": row["label"], "type": row["type"]} for row in config["fields"]],
+        "fields": [
+            {"id": row["value"], "name": row["label"], "type": row["type"], "people": filled[UUID(row["value"])]}
+            for row in config["fields"]
+        ],
         "segments": [
             {"id": row["value"], "name": row["label"], "filter": documents[UUID(row["value"])]}
             for row in config["segments"]
@@ -333,6 +340,8 @@ class ImportIn(StrictSchema):
     columns: dict[str, str]
     existing: Literal["update", "skip"] = "update"
     write: bool = False
+    #: One per part, needed to write: a repeated call stores nothing twice.
+    token: UUID | None = None
 
 
 class FieldIn(StrictSchema):
@@ -384,13 +393,12 @@ def _bulk_action(request: Any, workspace: Any, payload: BulkIn) -> Any:
 @router.post("/projects/{project}/contacts/import", url_name="contacts_import", response=dict)
 def import_contacts(request: Any, project: str, payload: ImportIn) -> Any:
     """One part of a file. ``write: false`` stores nothing and says what would happen."""
-    return people_import.take_in(
-        bind(request, project),
-        payload.rows,
-        payload.columns,
-        update=payload.existing == "update",
-        write=payload.write,
-    )
+    workspace, update = bind(request, project), payload.existing == "update"
+    if not payload.write:
+        return people_import.take_in(workspace, payload.rows, payload.columns, update=update, write=False)
+    if payload.token is None:
+        raise ApiError("A part that is stored needs a token.", code="invalid_request", status=422)
+    return people_import.store(workspace, payload.token, payload.rows, payload.columns, update=update)
 
 
 @router.get("/projects/{project}/contacts/export", url_name="contacts_export")

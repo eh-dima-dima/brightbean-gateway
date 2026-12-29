@@ -17,6 +17,10 @@
     Somebody of the panel who may be given a conversation, under the panel's own key.
     Behind it stands a user of Brightbean nobody can sign in with.
 
+``ImportPart``
+    The answer to one stored part of an import, for a week. The part may bring people
+    without an address, so a repeat after a lost answer must find that it was done.
+
 ``Profile``
     A name Meta gave for somebody whose first message is on its way to Brightbean.
     The database moves it into the new contact's card and deletes the row. Without a
@@ -35,6 +39,7 @@ from django.db import models
 __all__ = [
     "ConnectAttempt",
     "DeadChannel",
+    "ImportPart",
     "ManagedAutomation",
     "ManagedWorkspace",
     "Person",
@@ -100,6 +105,18 @@ class Person(WorkspaceScopedModel):
 
     def __str__(self) -> str:
         return self.key
+
+
+class ImportPart(WorkspaceScopedModel):
+    token = models.UUIDField()
+    result = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = "gateway_import_part"
+        constraints = [models.UniqueConstraint(fields=["workspace", "token"], name="gateway_import_part_unique_token")]
+
+    def __str__(self) -> str:
+        return str(self.token)
 
 
 class Profile(BaseModel):

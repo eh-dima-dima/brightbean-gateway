@@ -6,8 +6,10 @@ only the loop is ours, because its own refuses every value of a yes/no field.
 """
 
 import re
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 from apps.api.errors import ApiError
 from apps.contacts import imports, services
@@ -15,8 +17,13 @@ from apps.contacts.errors import ContactsError
 from apps.contacts.export import _FORMULA_PREFIXES
 from apps.contacts.models import CustomField, CustomFieldType
 from django.db import transaction
+from django.utils import timezone
 
-__all__ = ["take_in"]
+from gateway.models import ImportPart
+
+__all__ = ["store", "take_in"]
+
+REMEMBERED = timedelta(days=7)
 
 SYSTEM = ("first_name", "last_name", "email", "phone")
 YES = {"true", "yes", "ja", "так", "1"}
@@ -126,3 +133,18 @@ def take_in(
         except ContactsError as exc:
             errors.append({"row": number, "column": "", "code": "refused", "message": str(exc)})
     return {**counts, "errors": errors}
+
+
+def store(
+    workspace: Any, token: UUID, rows: list[list[str]], columns: dict[str, str], *, update: bool
+) -> dict[str, Any]:
+    """The part and the memory of it are stored together, so a repeated call writes nothing."""
+    parts = ImportPart.objects.for_workspace(workspace)
+    with transaction.atomic():
+        parts.filter(created_at__lt=timezone.now() - REMEMBERED).delete()
+        # The unique token makes an overlapping repeat wait here until this one is through.
+        part, first = parts.get_or_create(token=token, defaults={"workspace": workspace})
+        if first:
+            part.result = take_in(workspace, rows, columns, update=update, write=True)
+            part.save(update_fields=["result", "updated_at"])
+        return dict(part.result)
