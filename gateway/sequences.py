@@ -34,6 +34,7 @@ __all__ = [
     "add_step",
     "change",
     "change_step",
+    "create",
     "delete",
     "delete_step",
     "detail",
@@ -171,6 +172,17 @@ def _retire(flow: Flow) -> None:
         flows.archive_flow(flow)
 
 
+def _free_name(workspace: Any, name: str, *, but: Any = None) -> None:
+    rows = Sequence.objects.for_workspace(workspace).exclude(pk=but)
+    if rows.filter(name__iexact=" ".join(name.split())).exists():
+        raise ApiError("There is a series with this name.", code="name_taken", status=409)
+
+
+def create(workspace: Any, name: str) -> Sequence:
+    _free_name(workspace, name)
+    return services.create_sequence(workspace, name=name)
+
+
 def add_step(workspace: Any, pk: Any, payload: StepIn, *, user: Any) -> Sequence:
     with transaction.atomic():
         sequence = _locked(workspace, pk)
@@ -228,6 +240,7 @@ def change(workspace: Any, pk: Any, *, name: str | None, status: str | None, use
     with transaction.atomic():
         sequence = _locked(workspace, pk)
         if name is not None:
+            _free_name(workspace, name, but=sequence.pk)
             services.rename_sequence(sequence, name=name)
         if status is not None and status != sequence.status:
             if status == SequenceStatus.ACTIVE:

@@ -123,7 +123,7 @@ One message to many people. `draft` → `scheduled` → `sending` → `sent`, or
 | `POST …/broadcasts/audience` | `{"channel", "filter"` or `"segment", "message_tag", "template"}`: who would get it now. Stores nothing. |
 | `GET …/broadcasts?status=&channel=&q=&offset=` | 50 at a time, newest first. |
 | `POST …/broadcasts` | A draft. `name` and `channel`, the rest as in `PATCH`. |
-| `GET`, `PATCH`, `DELETE …/broadcasts/{id}` | `PATCH` a draft: `name`, `channel`, `filter` or `segment`, `message` or `template`, `message_tag`, `send_at`. All of it is stored or nothing. Another channel drops the tag and the template. |
+| `GET`, `PATCH`, `DELETE …/broadcasts/{id}` | `PATCH` a draft: `name`, `channel`, `filter` or `segment`, `message` or `template`, `message_tag`, `send_at`. All of it is stored or nothing. Another channel drops the tag and the template. `message_tag: ""` removes the tag; `null` changes nothing. |
 | `POST …/broadcasts/{id}/send` | `{"send_at": null}` is now, or a time with a time zone within a year. |
 | `POST …/cancel`, `POST …/duplicate` | A cancel does not call back what is out. `duplicate` takes `{"name"}` and makes a draft. |
 
@@ -164,7 +164,7 @@ with a value for each of its `slots`. A `filter` of `{"match": "all", "rules": [
      "skipped": [{"code": "opted_out", "people": 1}], "clicks": 0}
 
 The list has the fields up to `counts`. `delivered` and `read` are parts of `sent`, and stay 0
-where the platform reports nothing. While `expanding` is true, `people` still grows.
+where the platform reports nothing. While `expanding` is true, `people` still grows. A draft has 0 people: ask `audience`.
 `no_connection` in a preview are addresses from an import: sending takes them in.
 
 Archiving a project cancels its broadcasts and pauses its series.
@@ -177,7 +177,7 @@ only: whoever is inside goes on. To stop them, remove them or delete the series.
 
 | Call | Effect |
 | --- | --- |
-| `GET …/sequences?q=&offset=`, `POST …/sequences` | `{"name"}`; a name is taken once per project (422). |
+| `GET …/sequences?q=&offset=`, `POST …/sequences` | `{"name"}`; a name is taken once per project (409 `name_taken`). |
 | `GET`, `PATCH`, `DELETE …/sequences/{id}` | `PATCH` takes `name` and `status`: `active` or `draft`. |
 | `POST …/sequences/{id}/steps` | `position` (the next free place), `delay`, `window`, and `message`, `template` or `automation`. |
 | `PATCH`, `DELETE …/steps/{step}` | Any of them. `position` moves the step. |

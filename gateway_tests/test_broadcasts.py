@@ -479,3 +479,17 @@ def test_nothing_is_reachable_from_another_project(project: Any) -> None:
     add = f"/projects/p2/sequences/{series2}"
     assert call("post", f"{add}/people", {"contact": str(person.pk)}).status_code == 404
     assert call("post", f"{add}/steps", {**STEP, "position": 1, "template": {"id": template}}).status_code == 404
+
+
+def test_a_due_broadcast_is_on_its_way_and_a_taken_name_has_a_code(project: Any, sent: list[Any]) -> None:
+    page = make_connection(project, platform="messenger")
+    reachable(page, "Anna")
+    path = f"{P}/broadcasts/{draft(page)['id']}"
+    assert code(call("patch", path, {"message_tag": "SALE"})) == (422, "invalid_tag")
+    call("patch", path, {"message_tag": "ACCOUNT_UPDATE"})
+    assert call("patch", path, {"message_tag": ""}).json()["message_tag"] == ""
+    assert call("post", f"{path}/send", {"send_at": None}).json()["status"] == "sending"
+    first, second = (call("post", f"{P}/sequences", {"name": name}).json()["id"] for name in ("One", "Two"))
+    assert code(call("post", f"{P}/sequences", {"name": "one"})) == (409, "name_taken")
+    assert code(call("patch", f"{P}/sequences/{second}", {"name": "One"})) == (409, "name_taken")
+    assert call("patch", f"{P}/sequences/{first}", {"name": "ONE"}).json()["name"] == "ONE"

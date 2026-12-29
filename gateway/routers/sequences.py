@@ -53,7 +53,7 @@ def list_sequences(
 @router.post("/projects/{project}/sequences", url_name="sequence_create", response={201: dict})
 def create(request: Any, project: str, payload: NameIn) -> Any:
     workspace = bind(request, project)
-    return Status(201, sequences.detail(workspace, services.create_sequence(workspace, name=payload.name).pk))
+    return Status(201, sequences.detail(workspace, sequences.create(workspace, payload.name).pk))
 
 
 @router.get("/projects/{project}/sequences/{uuid:sequence}", url_name="sequence", response=dict)

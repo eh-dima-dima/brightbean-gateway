@@ -120,7 +120,10 @@ def save(workspace: Any, pk: Any, payload: BroadcastIn, *, user: Any) -> Broadca
         if payload.template is not None:
             services.save_template(row, *content.approved(workspace, payload.template, row.channel_connection))
         if payload.message_tag is not None:
-            services.set_tag(row, payload.message_tag)
+            tag = payload.message_tag.strip()
+            if tag and tag not in composer.tag_choices(row.channel_connection)[0]:
+                raise ApiError("This channel does not take this tag.", code="invalid_tag", status=422)
+            services.set_tag(row, tag)
         if "send_at" in given:
             services.set_send_time(row, content.check_time(payload.send_at) if payload.send_at else None)
     return row
@@ -292,12 +295,18 @@ def counts(row: Broadcast, *, fresh: bool = False) -> Counters:
     return services.release_stats(row)
 
 
+def _status(row: Broadcast) -> str:
+    """Due and not picked up yet is on its way for a person, not planned."""
+    due = row.status == BroadcastStatus.SCHEDULED and row.scheduled_at and row.scheduled_at <= timezone.now()
+    return BroadcastStatus.SENDING if due else row.status
+
+
 def summary(row: Broadcast, found: Counters | None = None) -> dict[str, Any]:
     found = found or counts(row)
     return {
         "id": str(row.pk),
         "name": row.name,
-        "status": row.status,
+        "status": str(_status(row)),
         "channel": channel_out(row.channel_connection),
         "send_at": row.scheduled_at.isoformat() if row.scheduled_at else None,
         "started_at": row.started_at.isoformat() if row.started_at else None,
